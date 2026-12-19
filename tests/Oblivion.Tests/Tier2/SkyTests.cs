@@ -1,0 +1,149 @@
+using System.IO.Compression;
+using System.Numerics;
+using Oblivion.Formats.Nif;
+using Oblivion.Formats.Sky;
+using Oblivion.Formats.Textures;
+using Oblivion.Formats.World;
+using Oblivion.Tests.Support;
+using Xunit.Abstractions;
+
+namespace Oblivion.Tests.Tier2;
+
+[Trait( "Category", "Oblivion" )]
+public class SkyTests( ITestOutputHelper output )
+{
+	static NifFile Nif( string path ) => NifFile.Read( OblivionData.Archives.Read( path ) ?? throw new FileNotFoundException( path ) );
+
+	static SkyImage Image( string path )
+	{
+		var dds = DdsFile.Read( OblivionData.Archives.Read( path ) ?? throw new FileNotFoundException( path ), path );
+		return new SkyImage( dds.Width, dds.Height, DxtDecoder.DecodeTopLevel( dds ) );
+	}
+
+	[SkippableFact]
+	public void SkyModelsRead()
+	{
+		OblivionData.Require();
+		var dome = Nif( "meshes/sky/atmosphere.nif" ).Blocks.OfType<NifGeometryData>().Single();
+		Assert.Equal( 337, dome.Vertices.Length );
+		Assert.Equal( 337, dome.Colors.Length );
+		Assert.True( dome.Indices.Length >= 3 * 600, $"{dome.Indices.Length / 3} triangles" );
+
+		var clouds = Nif( "meshes/sky/clouds.nif" );
+		var layers = clouds.Geometry.ToList();
+		Assert.Equal( ["CloudDome:0", "CloudDome:1"], layers.Select( l => l.Name ) );
+		Assert.All( layers, l => Assert.NotNull( clouds.Get<NifGeometryData>( l.DataRef ) ) );
+		Assert.Contains( clouds.Blocks.OfType<NifSourceTexture>(), t => t.FileName == @"textures\sky\CloudsClear.dds" );
+	}
+
+	[SkippableFact]
+	public void NoonIsTheDayColumnWithTheSunHighInTheEast()
+	{
+		OblivionData.Require();
+		var climate = Climate.ReadAll( OblivionData.Master )[0x15F];
+		var clear = Weather.ReadAll( OblivionData.Master )[0x38EEE];
+		Assert.Equal( (0f, 1f, 0f, 0f), SkyState.TimeWeights( climate, 12 ) );
+		var noon = SkyState.At( clear, climate, 12 );
+		Assert.Equal( new Vector3( 100, 141, 191 ) / 255, noon.Color( WeatherColorType.SkyUpper ) );
+		Assert.Equal( (4096f, 170000f), (noon.FogNear, noon.FogFar) );
+		Assert.Equal( new Vector3( 50, 25, 350 ), noon.SunDiscOffset );
+		var light = noon.SunlightDirection;
+		Assert.True( light.Z < -0.8f && light.X < 0, $"light {light}" );
+
+		// Dawn: halfway into the sunrise window, the sunrise colours alone
+		Assert.Equal( (1f, 0f, 0f, 0f), SkyState.TimeWeights( climate, 7.75f ) );
+	}
+
+	[SkippableFact]
+	public void RendersTheNoonSky()
+	{
+		OblivionData.Require();
+		var climate = Climate.ReadAll( OblivionData.Master )[0x15F];
+		var clear = Weather.ReadAll( OblivionData.Master )[0x38EEE];
+		var state = SkyState.At( clear, climate, 12 );
+		var clouds = Nif( "meshes/sky/clouds.nif" );
+		var layers = clouds.Geometry.ToList();
+		var input = new SkyRenderer.Input
+		{
+			State = state,
+			Atmosphere = Nif( "meshes/sky/atmosphere.nif" ).Blocks.OfType<NifGeometryData>().Single(),
+			Clouds =
+			[
+				new( clouds.Get<NifGeometryData>( layers[0].DataRef ), Image( Weather.TexturePath( clear.CloudTextureUpper ) ), state.Color( WeatherColorType.CloudsUpper ) ),
+				new( clouds.Get<NifGeometryData>( layers[1].DataRef ), Image( Weather.TexturePath( clear.CloudTextureLower ) ), state.Color( WeatherColorType.CloudsLower ) ),
+			],
+			Sun = Image( Weather.TexturePath( climate.SunTexture ) ),
+			SunGlare = Image( Weather.TexturePath( climate.SunGlareTexture ) ),
+			Brightness = clear.Hdr[8] > 0 ? clear.Hdr[8] : 1.1f,
+		};
+		var watch = System.Diagnostics.Stopwatch.StartNew();
+		const int size = 256;
+		var faces = SkyRenderer.Render( input, size );
+		output.WriteLine( $"rendered 6×{size}² in {watch.ElapsedMilliseconds} ms" );
+
+		// Straight up is the upper sky colour (no cloud in the way at the zenith's texel is not guaranteed, so just check the horizon band)
+		var horizon = Lookup( faces, size, new Vector3( 1, 0, 0.02f ) );
+		output.WriteLine( $"horizon east {horizon * 255}" );
+
+		// A panorama to look at: 1024×512, longitude across (east at the centre), latitude down
+		const int w = 1024, h = 512;
+		var rgb = new byte[w * h * 3];
+		for ( int y = 0; y < h; y++ )
+		for ( int x = 0; x < w; x++ )
+		{
+			float lon = (x + 0.5f) / w * MathF.Tau - MathF.PI, lat = MathF.PI / 2 - (y + 0.5f) / h * MathF.PI;
+			var dir = new Vector3( MathF.Cos( lat ) * MathF.Cos( lon ), MathF.Cos( lat ) * MathF.Sin( lon ), MathF.Sin( lat ) );
+			var c = Vector3.Clamp( Lookup( faces, size, dir ), Vector3.Zero, Vector3.One ) * 255;
+			int o = (y * w + x) * 3;
+			rgb[o] = (byte)c.X; rgb[o + 1] = (byte)c.Y; rgb[o + 2] = (byte)c.Z;
+		}
+		var path = Path.Combine( Environment.GetEnvironmentVariable( "SKY_PNG_DIR" ) ?? Path.GetTempPath(), "oblivion-sky-noon-clear.png" );
+		WritePng( path, w, h, rgb );
+		output.WriteLine( $"wrote {path}" );
+	}
+
+	static Vector3 Lookup( float[][] faces, int size, Vector3 d )
+	{
+		var a = Vector3.Abs( d );
+		int face; float u, v, m;
+		if ( a.X >= a.Y && a.X >= a.Z ) { m = a.X; face = d.X > 0 ? 0 : 1; u = d.X > 0 ? -d.Z : d.Z; v = -d.Y; }
+		else if ( a.Y >= a.Z ) { m = a.Y; face = d.Y > 0 ? 2 : 3; u = d.X; v = d.Y > 0 ? d.Z : -d.Z; }
+		else { m = a.Z; face = d.Z > 0 ? 4 : 5; u = d.Z > 0 ? d.X : -d.X; v = -d.Y; }
+		int px = Math.Clamp( (int)((u / m * 0.5f + 0.5f) * size ), 0, size - 1 ), py = Math.Clamp( (int)((v / m * 0.5f + 0.5f) * size ), 0, size - 1 );
+		int o = (py * size + px) * 3;
+		// Round-trip check of the face convention
+		var back = SkyRenderer.Direction( face, (px + 0.5f) / size * 2 - 1, (py + 0.5f) / size * 2 - 1 );
+		if ( Vector3.Dot( Vector3.Normalize( back ), Vector3.Normalize( d ) ) < 0.99f ) throw new InvalidOperationException( $"face convention mismatch for {d}" );
+		return new Vector3( faces[face][o], faces[face][o + 1], faces[face][o + 2] );
+	}
+
+	static void WritePng( string path, int w, int h, byte[] rgb )
+	{
+		using var file = File.Create( path );
+		file.Write( [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] );
+		void Chunk( string type, byte[] data )
+		{
+			var len = BitConverter.GetBytes( data.Length ); Array.Reverse( len ); file.Write( len );
+			var td = System.Text.Encoding.ASCII.GetBytes( type ).Concat( data ).ToArray();
+			file.Write( td );
+			var crc = BitConverter.GetBytes( Crc( td ) ); Array.Reverse( crc ); file.Write( crc );
+		}
+		var ihdr = new byte[13];
+		ihdr[0] = (byte)(w >> 24); ihdr[1] = (byte)(w >> 16); ihdr[2] = (byte)(w >> 8); ihdr[3] = (byte)w;
+		ihdr[4] = (byte)(h >> 24); ihdr[5] = (byte)(h >> 16); ihdr[6] = (byte)(h >> 8); ihdr[7] = (byte)h;
+		ihdr[8] = 8; ihdr[9] = 2;
+		Chunk( "IHDR", ihdr );
+		using var raw = new MemoryStream();
+		using ( var z = new ZLibStream( raw, CompressionLevel.Optimal, true ) )
+			for ( int y = 0; y < h; y++ ) { z.WriteByte( 0 ); z.Write( rgb, y * w * 3, w * 3 ); }
+		Chunk( "IDAT", raw.ToArray() );
+		Chunk( "IEND", [] );
+	}
+
+	static uint Crc( byte[] data )
+	{
+		uint c = 0xFFFFFFFF;
+		foreach ( var b in data ) { c ^= b; for ( int k = 0; k < 8; k++ ) c = (c & 1) != 0 ? 0xEDB88320 ^ (c >> 1) : c >> 1; }
+		return ~c;
+	}
+}

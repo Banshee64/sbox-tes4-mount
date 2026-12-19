@@ -1,0 +1,18 @@
+<Project>
+
+  <PropertyGroup>
+    <!-- Path to the s&box install. Override with: dotnet build -p:SboxDir=/path/to/sbox -->
+    <SboxDir Condition="'$(SboxDir)' == '' And Exists('/mnt/systems/SteamLibrary/steamapps/common/sbox')">/mnt/systems/SteamLibrary/steamapps/common/sbox</SboxDir>
+    <SboxDir Condition="'$(SboxDir)' == '' And '$(OS)' == 'Windows_NT'">C:\Program Files (x86)\Steam\steamapps\common\sbox</SboxDir>
+    <SboxDir Condition="'$(SboxDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/sbox</SboxDir>
+    <SboxManagedDir>$(SboxDir)/bin/managed</SboxManagedDir>
+
+    <TargetFramework>net11.0</TargetFramework>
+    <LangVersion>preview</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+</Project>

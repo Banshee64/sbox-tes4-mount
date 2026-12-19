@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Sandbox.Mounting.Oblivion/Sandbox.Mounting.Oblivion.csproj" />
+  <Project Path="tests/Oblivion.Tests/Oblivion.Tests.csproj" />
+</Solution>

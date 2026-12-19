@@ -1,0 +1,638 @@
+using System;
+using System.Buffers.Binary;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace Oblivion.Formats.Nif;
+
+// s&box declares these in the global namespace, which would win over System.Numerics; pin them here.
+using Vector2 = System.Numerics.Vector2;
+using Vector3 = System.Numerics.Vector3;
+using Vector4 = System.Numerics.Vector4;
+
+/// <summary>
+/// A Gamebryo NIF as Oblivion ships them: 20.0.0.4 / 20.0.0.5 (user version 11) and the older 10.1.0.106 / 10.2.0.0 (user
+/// version 10). Files of these versions don't store block sizes, so every block before the last one wanted must be
+/// understood: this reader knows nodes, triangle strips and shapes, the common properties and extra data, and the Havok
+/// collision blocks Oblivion's world models use. At the first block it doesn't know (animation, particles) it stops and
+/// keeps what it has; <see cref="Complete"/> says whether it read them all. Layouts follow niftools' nif.xml.
+/// </summary>
+public sealed class NifFile
+{
+	public uint Version { get; private init; }
+	public uint UserVersion { get; private init; }
+	public IReadOnlyList<NifBlock> Blocks { get; private init; }
+	/// <summary>Every block was read (else reading stopped at <see cref="StoppedAt"/>).</summary>
+	public bool Complete => StoppedAt is null;
+	/// <summary>The type of the block reading stopped at, if it did.</summary>
+	public string StoppedAt { get; private init; }
+	public int BlockCount { get; private init; }
+
+	public IEnumerable<NifGeometry> Geometry
+	{
+		get
+		{
+			foreach ( var block in Blocks )
+				if ( block is NifGeometry geometry )
+					yield return geometry;
+		}
+	}
+
+	public T Get<T>( int index ) where T : NifBlock => index >= 0 && index < Blocks.Count ? Blocks[index] as T : null;
+
+	public static NifFile Read( ReadOnlySpan<byte> bytes )
+	{
+		var r = new Reader( bytes.ToArray() );
+		int newline = Array.IndexOf( r.Bytes, (byte)'\n' );
+		if ( newline < 0 || !Encoding.ASCII.GetString( r.Bytes, 0, newline ).StartsWith( "Gamebryo File Format" ) )
+			throw new InvalidDataException( "not a Gamebryo NIF" );
+		r.Position = newline + 1;
+		uint version = r.U32();
+		if ( version is not (0x14000004 or 0x14000005 or 0x0A020000 or 0x0A01006A) )
+			throw new NotSupportedException( $"NIF version {version:X8}" );
+		r.Version = version;
+		if ( version >= 0x14000003 ) r.U8(); // endian
+		uint userVersion = r.U32();
+		int blockCount = (int)r.U32();
+		if ( userVersion >= 10 )
+		{
+			r.U32(); // user version 2
+			r.ShortString(); r.ShortString(); r.ShortString(); // creator, export info
+		}
+
+		var typeNames = new string[r.U16()];
+		for ( int i = 0; i < typeNames.Length; i++ )
+			typeNames[i] = r.String();
+		var typeIndex = new ushort[blockCount];
+		for ( int i = 0; i < blockCount; i++ )
+			typeIndex[i] = r.U16();
+		r.Skip( 4 * (int)r.U32() ); // groups
+
+		var blocks = new List<NifBlock>( blockCount );
+		string stopped = null;
+		for ( int i = 0; i < blockCount; i++ )
+		{
+			string type = typeNames[typeIndex[i]];
+			if ( version < 0x0A020000 ) r.U32(); // 10.1.0.x: a zero before each block
+			var block = ReadBlock( r, type );
+			if ( block is null ) { stopped = type; break; }
+			block.Index = i;
+			blocks.Add( block );
+		}
+		return new NifFile { Version = version, UserVersion = userVersion, Blocks = blocks, StoppedAt = stopped, BlockCount = blockCount };
+	}
+
+	static NifBlock ReadBlock( Reader r, string type )
+	{
+		switch ( type )
+		{
+			case "NiNode":
+			case "NiBillboardNode":
+			case "BSFadeNode":
+			{
+				var node = new NifNode { Type = type };
+				ReadAVObject( r, node );
+				node.Children = r.Refs();
+				r.Refs(); // effects
+				if ( type == "NiBillboardNode" ) r.U16(); // billboard mode
+				return node;
+			}
+			case "NiTriStrips":
+			case "NiTriShape":
+			{
+				var geometry = new NifGeometry { Type = type };
+				ReadAVObject( r, geometry );
+				geometry.DataRef = r.I32();
+				r.I32(); // skin instance
+				if ( r.U8() != 0 ) { r.String(); r.I32(); } // shader
+				return geometry;
+			}
+			case "NiTriStripsData":
+			case "NiTriShapeData":
+				return ReadGeometryData( r, type );
+			case "NiMaterialProperty":
+			{
+				var material = new NifMaterial { Type = type };
+				ReadObjectNet( r, material );
+				material.Ambient = r.Vec3(); material.Diffuse = r.Vec3(); material.Specular = r.Vec3(); material.Emissive = r.Vec3();
+				material.Glossiness = r.F32(); material.Alpha = r.F32();
+				return material;
+			}
+			case "NiTexturingProperty":
+			{
+				var texturing = new NifTexturing { Type = type };
+				ReadObjectNet( r, texturing );
+				r.U32(); // apply mode
+				int count = (int)r.U32();
+				for ( int slot = 0; slot < count; slot++ )
+				{
+					if ( r.U8() == 0 ) continue;
+					int source = r.I32();
+					uint clamp = r.U32(); r.U32(); // clamp, filter
+					uint uvSet = r.U32();
+					if ( r.Version <= 0x0A040001 ) r.Skip( 4 ); // PS2 L, K
+					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 8 + 4 + 4 ); // texture transform
+					if ( slot == 5 ) r.Skip( 4 + 4 + 16 ); // bump: luma scale, offset, matrix
+					if ( slot == 0 ) { texturing.BaseSource = source; texturing.BaseUvSet = (int)uvSet; texturing.BaseClamp = clamp; }
+					if ( slot == 2 ) texturing.DarkSource = source;
+					if ( slot == 4 ) texturing.GlowSource = source;
+				}
+				int shaderTextures = (int)r.U32();
+				for ( int i = 0; i < shaderTextures; i++ )
+				{
+					if ( r.U8() == 0 ) continue;
+					r.I32(); r.U32(); r.U32(); r.U32();
+					if ( r.Version <= 0x0A040001 ) r.Skip( 4 );
+					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 8 + 4 + 4 );
+					r.U32(); // map id
+				}
+				return texturing;
+			}
+			case "NiSourceTexture":
+			{
+				var source = new NifSourceTexture { Type = type };
+				ReadObjectNet( r, source );
+				if ( r.U8() == 0 ) return null; // embedded pixel data: not supported
+				source.FileName = r.String();
+				r.I32(); // unknown link
+				r.Skip( 12 + 1 + 1 ); // pixel layout, mipmaps, alpha; is static; direct render
+				return source;
+			}
+			case "NiAlphaProperty":
+			{
+				var alpha = new NifAlpha { Type = type };
+				ReadObjectNet( r, alpha );
+				alpha.Flags = r.U16();
+				alpha.Threshold = r.U8();
+				return alpha;
+			}
+			case "NiVertexColorProperty":
+			{
+				var block = new NifVertexColorProperty { Type = type };
+				ReadObjectNet( r, block );
+				r.U16();
+				block.VertexMode = r.U32(); // 0 ignore, 1 emissive, 2 ambient and diffuse
+				block.LightingMode = r.U32();
+				return block;
+			}
+			case "NiZBufferProperty":
+			{
+				var block = new NifProperty { Type = type };
+				ReadObjectNet( r, block );
+				r.U16(); r.U32();
+				return block;
+			}
+			case "NiStencilProperty":
+			{
+				var block = new NifStencil { Type = type };
+				ReadObjectNet( r, block );
+				r.U8(); // enabled
+				r.U32(); r.U32(); r.U32(); r.U32(); r.U32(); r.U32(); // function, ref, mask, fail, z fail, pass
+				block.DrawMode = r.U32(); // 0/1 counter-clockwise faces (the default), 2 clockwise, 3 both
+				return block;
+			}
+			case "NiSpecularProperty":
+			case "NiWireframeProperty":
+			case "NiDitherProperty":
+			case "NiShadeProperty":
+			{
+				var block = new NifProperty { Type = type };
+				ReadObjectNet( r, block );
+				r.U16();
+				return block;
+			}
+			case "NiStringExtraData":
+			{
+				var block = new NifExtraData { Type = type };
+				block.Name = r.String();
+				block.Value = r.String();
+				return block;
+			}
+			case "BSXFlags":
+			case "NiIntegerExtraData":
+			{
+				var block = new NifExtraData { Type = type };
+				block.Name = r.String();
+				block.Integer = r.U32();
+				return block;
+			}
+			case "NiBinaryExtraData":
+			{
+				var block = new NifExtraData { Type = type };
+				block.Name = r.String();
+				block.Binary = r.Take( (int)r.U32() ).ToArray();
+				return block;
+			}
+			case "NiTextKeyExtraData":
+			{
+				var block = new NifExtraData { Type = type };
+				block.Name = r.String();
+				int keys = (int)r.U32();
+				for ( int i = 0; i < keys; i++ ) { r.F32(); r.String(); }
+				return block;
+			}
+			case "BSFurnitureMarker":
+			{
+				var block = new NifExtraData { Type = type };
+				block.Name = r.String();
+				r.Skip( 16 * (int)r.U32() ); // offset, orientation, two position refs
+				return block;
+			}
+
+			// Havok collision (Oblivion's Havok 550 layouts; world units in Havok units, 1/7 of a game unit)
+			case "bhkCollisionObject":
+			case "bhkSPCollisionObject":
+			{
+				var block = new NifCollisionObject { Type = type };
+				r.I32(); // target
+				r.U16(); // flags
+				block.Body = r.I32();
+				return block;
+			}
+			case "bhkRigidBody":
+			case "bhkRigidBodyT":
+			{
+				var block = new NifRigidBody { Type = type };
+				ReadWorldObject( r, block );
+				r.Skip( 4 ); // entity: response, callback delay
+				r.Skip( 4 + 4 + 4 + 1 + 1 + 2 + 4 ); // unused, filter copy, unused, response, unused, delay, unused
+				block.Translation = r.Vec4();
+				block.Rotation = r.Vec4();
+				r.Skip( 16 + 16 + 48 + 16 ); // linear, angular velocity; inertia; centre
+				block.Mass = r.F32();
+				r.Skip( 4 + 4 ); // damping
+				block.Friction = r.F32();
+				r.Skip( 4 + 4 + 4 + 4 ); // restitution, max velocities, penetration depth
+				block.MotionSystem = r.U8();
+				r.Skip( 1 + 1 ); // deactivator, solver deactivation
+				block.Quality = r.U8();
+				r.Skip( 12 ); // unknown
+				r.Refs(); // constraints
+				r.U32(); // body flags
+				return block;
+			}
+			case "bhkSimpleShapePhantom":
+			{
+				var block = new NifShape { Type = type };
+				ReadWorldObject( r, block );
+				r.Skip( 8 + 64 );
+				return block;
+			}
+			case "bhkMoppBvTreeShape":
+			{
+				var block = new NifShapeContainer { Type = type };
+				block.Shapes = [r.I32()];
+				r.Skip( 12 ); // material, unused
+				r.F32(); // shape scale
+				int size = (int)r.U32();
+				r.Skip( 12 + 4 ); // origin, scale
+				r.Skip( size );
+				return block;
+			}
+			case "bhkNiTriStripsShape":
+			{
+				var block = new NifTriStripsShape { Type = type };
+				block.Material = r.U32();
+				r.F32(); // radius
+				r.Skip( 20 ); // unused
+				r.U32(); // grow by
+				block.Scale = r.Vec4();
+				block.Data = r.Refs();
+				r.Skip( 4 * (int)r.U32() ); // data layers
+				return block;
+			}
+			case "bhkConvexVerticesShape":
+			{
+				var block = new NifConvexShape { Type = type };
+				block.Material = r.U32();
+				block.Radius = r.F32();
+				r.Skip( 12 + 12 ); // vertex, normal properties
+				int vertices = (int)r.U32();
+				block.Vertices = new Vector4[vertices];
+				for ( int i = 0; i < vertices; i++ ) block.Vertices[i] = r.Vec4();
+				r.Skip( 16 * (int)r.U32() ); // planes
+				return block;
+			}
+			case "bhkBoxShape":
+			{
+				var block = new NifPrimitiveShape { Type = type };
+				block.Material = r.U32();
+				block.Radius = r.F32();
+				r.Skip( 8 );
+				block.Dimensions = r.Vec3();
+				r.F32();
+				return block;
+			}
+			case "bhkSphereShape":
+			{
+				var block = new NifPrimitiveShape { Type = type };
+				block.Material = r.U32();
+				block.Radius = r.F32();
+				return block;
+			}
+			case "bhkCapsuleShape":
+			{
+				var block = new NifPrimitiveShape { Type = type };
+				block.Material = r.U32();
+				block.Radius = r.F32();
+				r.Skip( 8 );
+				block.First = r.Vec3(); r.F32();
+				block.Second = r.Vec3(); r.F32();
+				return block;
+			}
+			case "bhkMultiSphereShape":
+			{
+				var block = new NifShape { Type = type };
+				block.Material = r.U32();
+				r.Skip( 12 ); // shape property (a sphere-rep shape has no radius)
+				r.Skip( 16 * (int)r.U32() );
+				return block;
+			}
+			case "bhkListShape":
+			{
+				var block = new NifShapeContainer { Type = type };
+				block.Shapes = r.Refs();
+				block.Material = r.U32();
+				r.Skip( 12 + 12 ); // child shape, child filter properties
+				r.Skip( 4 * (int)r.U32() );
+				return block;
+			}
+			case "bhkConvexTransformShape":
+			case "bhkTransformShape":
+			{
+				var block = new NifShapeContainer { Type = type };
+				block.Shapes = [r.I32()];
+				block.Material = r.U32();
+				r.F32(); r.Skip( 8 );
+				var m = new float[16];
+				for ( int i = 0; i < 16; i++ ) m[i] = r.F32();
+				block.Transform = m;
+				return block;
+			}
+			default:
+				return null;
+		}
+	}
+
+	/// <summary>bhkWorldObject: the shape, the Havok filter (layer in the low byte) and its creation info.</summary>
+	static void ReadWorldObject( Reader r, NifShape block )
+	{
+		block.Shape = r.I32();
+		block.Layer = (byte)r.U32();
+		r.Skip( 4 + 1 + 3 + 12 ); // unused, broadphase type, unused, cinfo property
+	}
+
+	static void ReadObjectNet( Reader r, NifBlock block )
+	{
+		block.Name = r.String();
+		r.Refs(); // extra data
+		r.I32(); // controller
+	}
+
+	static void ReadAVObject( Reader r, NifAVObject block )
+	{
+		ReadObjectNet( r, block );
+		block.Flags = r.U16();
+		block.Translation = r.Vec3();
+		var m = new float[9];
+		for ( int i = 0; i < 9; i++ )
+			m[i] = r.F32();
+		block.Rotation = m;
+		block.Scale = r.F32();
+		block.Properties = r.Refs();
+		block.Collision = r.I32();
+	}
+
+	static NifGeometryData ReadGeometryData( Reader r, string type )
+	{
+		var data = new NifGeometryData { Type = type };
+		if ( r.Version >= 0x0A010072 ) r.I32(); // group id
+		int count = r.U16();
+		r.U8(); r.U8(); // keep, compress flags
+		data.Vertices = r.U8() != 0 ? r.Vec3s( count ) : [];
+		ushort flags = r.U16();
+		bool normals = r.U8() != 0;
+		data.Normals = normals ? r.Vec3s( count ) : [];
+		if ( normals && (flags & 0x1000) != 0 ) r.Skip( 24 * count ); // tangents, bitangents
+		r.Vec3(); r.F32(); // bounds
+		if ( r.U8() != 0 )
+		{
+			data.Colors = new Vector4[count];
+			for ( int i = 0; i < count; i++ )
+				data.Colors[i] = new Vector4( r.F32(), r.F32(), r.F32(), r.F32() );
+		}
+		else data.Colors = [];
+		var uvSets = new Vector2[flags & 0x3F][];
+		for ( int s = 0; s < uvSets.Length; s++ )
+		{
+			uvSets[s] = new Vector2[count];
+			for ( int i = 0; i < count; i++ )
+				uvSets[s][i] = new Vector2( r.F32(), r.F32() );
+		}
+		data.UvSets = uvSets;
+		r.U16(); // consistency
+		if ( r.Version >= 0x14000004 ) r.I32(); // additional data
+		int triangles = r.U16();
+
+		var indices = new List<int>( triangles * 3 );
+		if ( type == "NiTriStripsData" )
+		{
+			var lengths = new int[r.U16()];
+			for ( int i = 0; i < lengths.Length; i++ )
+				lengths[i] = r.U16();
+			if ( r.U8() != 0 )
+			{
+				foreach ( int length in lengths )
+				{
+					var strip = new int[length];
+					for ( int i = 0; i < length; i++ )
+						strip[i] = r.U16();
+					for ( int i = 2; i < length; i++ )
+					{
+						int a = strip[i - 2], b = strip[i - 1], c = strip[i];
+						if ( a == b || b == c || a == c ) continue; // degenerate joins
+						if ( (i & 1) == 0 ) { indices.Add( a ); indices.Add( b ); indices.Add( c ); }
+						else { indices.Add( a ); indices.Add( c ); indices.Add( b ); }
+					}
+				}
+			}
+		}
+		else
+		{
+			r.U32(); // index count
+			if ( r.U8() != 0 )
+				for ( int i = 0; i < triangles * 3; i++ )
+					indices.Add( r.U16() );
+			int matches = r.U16();
+			for ( int i = 0; i < matches; i++ )
+				r.Skip( 2 * r.U16() );
+		}
+		data.Indices = indices.ToArray();
+		return data;
+	}
+
+	sealed class Reader( byte[] bytes )
+	{
+		public readonly byte[] Bytes = bytes;
+		public int Position;
+		public uint Version;
+		public ReadOnlySpan<byte> Take( int n ) { var s = Bytes.AsSpan( Position, n ); Position += n; return s; }
+		public Vector4 Vec4() => new( F32(), F32(), F32(), F32() );
+		public void Skip( int n ) => Take( n );
+		public byte U8() => Take( 1 )[0];
+		public ushort U16() => BinaryPrimitives.ReadUInt16LittleEndian( Take( 2 ) );
+		public uint U32() => BinaryPrimitives.ReadUInt32LittleEndian( Take( 4 ) );
+		public int I32() => BinaryPrimitives.ReadInt32LittleEndian( Take( 4 ) );
+		public float F32() => BinaryPrimitives.ReadSingleLittleEndian( Take( 4 ) );
+		public Vector3 Vec3() => new( F32(), F32(), F32() );
+		public Vector3[] Vec3s( int n ) { var v = new Vector3[n]; for ( int i = 0; i < n; i++ ) v[i] = Vec3(); return v; }
+		public string String() { int n = (int)U32(); return Encoding.Latin1.GetString( Take( n ) ).TrimEnd( '\0' ); }
+		public string ShortString() { int n = U8(); return Encoding.Latin1.GetString( Take( n ) ).TrimEnd( '\0' ); }
+		public int[] Refs() { var refs = new int[U32()]; for ( int i = 0; i < refs.Length; i++ ) refs[i] = I32(); return refs; }
+	}
+}
+
+public class NifBlock
+{
+	public int Index { get; internal set; }
+	public string Type { get; internal set; }
+	public string Name { get; internal set; }
+}
+
+public class NifAVObject : NifBlock
+{
+	public ushort Flags { get; internal set; }
+	public Vector3 Translation { get; internal set; }
+	/// <summary>Row-major 3×3.</summary>
+	public float[] Rotation { get; internal set; }
+	public float Scale { get; internal set; }
+	public int[] Properties { get; internal set; }
+	public int Collision { get; internal set; } = -1;
+	/// <summary>The flags' hidden bit (APP_CULLED).</summary>
+	public bool Hidden => (Flags & 1) != 0;
+}
+
+public sealed class NifNode : NifAVObject
+{
+	public int[] Children { get; internal set; }
+}
+
+public sealed class NifGeometry : NifAVObject
+{
+	public int DataRef { get; internal set; }
+}
+
+public sealed class NifGeometryData : NifBlock
+{
+	public Vector3[] Vertices { get; internal set; }
+	public Vector3[] Normals { get; internal set; }
+	public Vector4[] Colors { get; internal set; }
+	public Vector2[][] UvSets { get; internal set; }
+	/// <summary>Triangles, three indices each (strips unrolled).</summary>
+	public int[] Indices { get; internal set; }
+}
+
+public class NifProperty : NifBlock { }
+
+public sealed class NifMaterial : NifProperty
+{
+	public Vector3 Ambient { get; internal set; }
+	public Vector3 Diffuse { get; internal set; }
+	public Vector3 Specular { get; internal set; }
+	public Vector3 Emissive { get; internal set; }
+	public float Glossiness { get; internal set; }
+	public float Alpha { get; internal set; }
+}
+
+public sealed class NifTexturing : NifProperty
+{
+	public int BaseSource { get; internal set; } = -1;
+	public int BaseUvSet { get; internal set; }
+	public uint BaseClamp { get; internal set; } = 3;
+	public int DarkSource { get; internal set; } = -1;
+	public int GlowSource { get; internal set; } = -1;
+}
+
+public sealed class NifSourceTexture : NifBlock
+{
+	public string FileName { get; internal set; }
+}
+
+public sealed class NifAlpha : NifProperty
+{
+	public ushort Flags { get; internal set; }
+	public byte Threshold { get; internal set; }
+}
+
+public sealed class NifExtraData : NifBlock
+{
+	public string Value { get; internal set; }
+	public uint Integer { get; internal set; }
+	public byte[] Binary { get; internal set; }
+}
+
+public sealed class NifVertexColorProperty : NifProperty
+{
+	public uint VertexMode { get; internal set; } = 2;
+	public uint LightingMode { get; internal set; } = 1;
+}
+
+public sealed class NifStencil : NifProperty
+{
+	public uint DrawMode { get; internal set; }
+	/// <summary>Both faces drawn (DRAW_BOTH).</summary>
+	public bool TwoSided => DrawMode == 3;
+}
+
+public sealed class NifCollisionObject : NifBlock
+{
+	public int Body { get; internal set; } = -1;
+}
+
+/// <summary>A Havok shape (or a world object holding one): its material (the HavokMaterial enum) and radius.</summary>
+public class NifShape : NifBlock
+{
+	public int Shape { get; internal set; } = -1;
+	public byte Layer { get; internal set; }
+	public uint Material { get; internal set; }
+	public float Radius { get; internal set; }
+}
+
+public sealed class NifRigidBody : NifShape
+{
+	public Vector4 Translation { get; internal set; }
+	/// <summary>A quaternion, x y z w.</summary>
+	public Vector4 Rotation { get; internal set; }
+	public float Mass { get; internal set; }
+	public float Friction { get; internal set; }
+	public byte MotionSystem { get; internal set; }
+	public byte Quality { get; internal set; }
+	/// <summary>bhkRigidBodyT applies its translation and rotation to the shape.</summary>
+	public bool Transformed => Type == "bhkRigidBodyT";
+}
+
+public sealed class NifShapeContainer : NifShape
+{
+	public int[] Shapes { get; internal set; }
+	/// <summary>Row-major 4×4 (column vectors, translation in the last column), for the transform shapes.</summary>
+	public float[] Transform { get; internal set; }
+}
+
+public sealed class NifTriStripsShape : NifShape
+{
+	public Vector4 Scale { get; internal set; }
+	public int[] Data { get; internal set; }
+}
+
+public sealed class NifConvexShape : NifShape
+{
+	public Vector4[] Vertices { get; internal set; }
+}
+
+public sealed class NifPrimitiveShape : NifShape
+{
+	public Vector3 Dimensions { get; internal set; }
+	public Vector3 First { get; internal set; }
+	public Vector3 Second { get; internal set; }
+}

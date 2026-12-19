@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Headless tests of the engine-free layer (src/Sandbox.Mounting.Oblivion/Formats). Those sources compile in here with no
+    s&box reference, so anything in Formats/ that reaches for s&box breaks this build.
+    Tier 1 (Category=Synthetic) needs nothing installed. Tier 2 (Category=Oblivion) reads the installed vanilla Oblivion
+    (Oblivion.esm and the "Oblivion - *.bsa" archives); it skips when Oblivion isn't found. Set OBLIVION_DATA to its Data folder
+    to point it somewhere else.
+  -->
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <NoWarn>1701;1702;1573;1591</NoWarn>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\src\Sandbox.Mounting.Oblivion\Formats\**\*.cs" Link="Formats\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.0.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+    <PackageReference Include="Xunit.SkippableFact" Version="1.5.23" />
+  </ItemGroup>
+
+</Project>

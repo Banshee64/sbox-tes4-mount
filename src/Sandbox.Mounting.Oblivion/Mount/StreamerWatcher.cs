@@ -1,0 +1,150 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using Sandbox;
+
+namespace Sandbox.Mounting.Oblivion;
+
+/// <summary>
+/// Adds the terrain streamer to running Oblivion world scenes.
+/// <para>
+/// A mounted map is saved to a scene file and loaded back through the game's type library, which doesn't know mount types,
+/// so a component the scene loader adds is dropped. Instead the scene carries a tagged root object
+/// (<see cref="WorldTag"/>), and twice a second this watcher looks at the active scene on the main thread and gives it a
+/// hidden, unsaved, unnetworked streamer object (the approach the Halo mount takes for its scene features).
+/// </para>
+/// </summary>
+static class StreamerWatcher
+{
+	public const string WorldTag = "oblivion_world";
+	public const string ObjectName = "oblivion terrain streamer";
+
+	static Timer _timer;
+	static int _queued;
+
+	public static void Start()
+	{
+		lock ( typeof( StreamerWatcher ) )
+			_timer ??= new Timer( _ => Queue(), null, 0, 500 );
+	}
+
+	public static void Stop()
+	{
+		lock ( typeof( StreamerWatcher ) )
+		{
+			_timer?.Dispose();
+			_timer = null;
+		}
+	}
+
+	static void Queue()
+	{
+		if ( Interlocked.Exchange( ref _queued, 1 ) == 1 )
+			return;
+		MainThread.Queue( Scan );
+	}
+
+	static void Scan()
+	{
+		_queued = 0;
+		if ( OblivionMount.Current is null )
+			return;
+
+		var log = Sandbox.Internal.GlobalGameNamespace.Log;
+		var scenes = LiveScenes();
+
+		foreach ( var scene in scenes )
+		{
+			try
+			{
+				if ( scene is null || !scene.IsValid() || scene.IsEditor )
+					continue;
+
+				var world = FindWorldRoot( scene );
+				if ( world is null )
+					continue;
+				if ( scene.Children.Any( c => c.Name == ObjectName ) )
+					continue;
+
+				using ( scene.Push() )
+				{
+					var go = new GameObject( true, ObjectName );
+					go.Flags |= GameObjectFlags.Hidden | GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+					var streamer = AddHidden<OblivionTerrainStreamer>( go );
+					if ( uint.TryParse( world.Name.Split( ' ' ).LastOrDefault(), System.Globalization.NumberStyles.HexNumber, null, out var formId ) )
+						streamer.WorldFormId = formId;
+					log.Info( $"Oblivion: added the terrain streamer to scene '{scene.Name}' (world root '{world.Name}', tagged {world.Tags.Has( WorldTag )})" );
+				}
+			}
+			catch ( Exception e )
+			{
+				log.Warning( e, $"Oblivion: couldn't add the terrain streamer: {e.Message}" );
+			}
+		}
+
+		// Diagnostics: whenever the active scene changes, say what it holds.
+		var active = Game.ActiveScene;
+		if ( active is not null && active.IsValid() && !ReferenceEquals( active, _lastActive ) )
+		{
+			_lastActive = active;
+			var roots = string.Join( ", ", active.Children.Take( 12 ).Select( c => c.Name ) );
+			log.Info( $"Oblivion: active scene '{active.Name}' (in live list: {scenes.Contains( active )}, {scenes.Count} live scenes), world root found: {FindWorldRoot( active )?.Name ?? "no"}; top objects: {roots}" );
+		}
+	}
+
+	static Scene _lastActive;
+
+	/// <summary>
+	/// Every live scene. The public Scene.All doesn't include loaded game scenes, so this reads the engine's own list
+	/// (Scene._all, as the Halo mount does) and adds the active scene and Scene.All in case the internal name changes.
+	/// </summary>
+	static List<Scene> LiveScenes()
+	{
+		var result = new List<Scene>();
+		try
+		{
+			const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public;
+			var all = typeof( Scene ).GetProperty( "_all", flags )?.GetValue( null ) ?? typeof( Scene ).GetField( "_all", flags )?.GetValue( null );
+			if ( all is System.Collections.IEnumerable list )
+				result.AddRange( list.OfType<Scene>() );
+		}
+		catch ( Exception )
+		{
+		}
+
+		if ( Game.ActiveScene is { } active )
+			result.Add( active );
+		result.AddRange( Scene.All );
+		return result.Where( s => s is not null ).Distinct().ToList();
+	}
+
+	/// <summary>The Oblivion world root of a scene: by tag, else by its name (<c>EditorId FormID</c>) anywhere in the tree.</summary>
+	static GameObject FindWorldRoot( Scene scene ) =>
+		scene.FindAllWithTag( WorldTag ).FirstOrDefault()
+		?? scene.GetAllObjects( false ).FirstOrDefault( o => o.Name.StartsWith( "Tamriel ", StringComparison.Ordinal ) );
+
+	/// <summary>
+	/// Adds a hidden, unsaved, unnetworked component. Creating it as if deserializing keeps the game's type library, which
+	/// doesn't know mount types, from looking it up.
+	/// </summary>
+	static T AddHidden<T>( GameObject go ) where T : Component, new()
+	{
+		var deserializing = (go.Flags & GameObjectFlags.Deserializing) != 0;
+		go.Flags |= GameObjectFlags.Deserializing;
+		T component;
+		try
+		{
+			component = go.Components.Create<T>( false );
+		}
+		finally
+		{
+			if ( !deserializing )
+				go.Flags &= ~GameObjectFlags.Deserializing;
+		}
+
+		component.Flags |= ComponentFlags.Hidden | ComponentFlags.NotSaved | ComponentFlags.NotNetworked;
+		component.Enabled = true;
+		return component;
+	}
+}

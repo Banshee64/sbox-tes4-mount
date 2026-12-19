@@ -1,0 +1,74 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The s&box mount for The Elder Scrolls IV: Oblivion (Steam app 22330). Formats/ is engine-free (also compiled by
+    tests/Oblivion.Tests); Mount/ turns it into s&box resources and scenes.
+
+    Build:   ~/.dotnet/dotnet build src/Sandbox.Mounting.Oblivion -c Release
+    Deploy:  add -p:DeployToSbox=true to copy oblivion.dll and Assets/ to <sbox>/mounts/oblivion/ and cook the shaders there
+             with s&box's ShaderCompiler (close s&box first).
+  -->
+  <PropertyGroup>
+    <AssemblyName>oblivion</AssemblyName>
+    <RootNamespace>Sandbox.Mounting.Oblivion</RootNamespace>
+    <VersionPrefix>0.1.0</VersionPrefix>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>1701;1702;1573;1591</NoWarn>
+    <Optimize>true</Optimize>
+  </PropertyGroup>
+
+  <!-- Built against the installed s&box, which provides these at run time. -->
+  <ItemGroup>
+    <Reference Include="Sandbox.Engine" HintPath="$(SboxManagedDir)/Sandbox.Engine.dll" Private="false" />
+    <Reference Include="Sandbox.Mounting" HintPath="$(SboxManagedDir)/Sandbox.Mounting.dll" Private="false" />
+    <Reference Include="Sandbox.System" HintPath="$(SboxManagedDir)/Sandbox.System.dll" Private="false" />
+    <Reference Include="Sandbox.Filesystem" HintPath="$(SboxManagedDir)/Sandbox.Filesystem.dll" Private="false" />
+    <Reference Include="Sandbox.Graphics" HintPath="$(SboxManagedDir)/Sandbox.Graphics.dll" Private="false" />
+    <Reference Include="Sandbox.UI" HintPath="$(SboxManagedDir)/Sandbox.UI.dll" Private="false" />
+    <Reference Include="Zio" HintPath="$(SboxManagedDir)/Zio.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- s&box only loads mount assemblies carrying an Ident. -->
+  <ItemGroup>
+    <AssemblyMetadata Include="Ident" Value="oblivion_mount" />
+  </ItemGroup>
+
+  <!-- Shader sources and other files for mounts/oblivion/Assets. -->
+  <ItemGroup>
+    <MountAsset Include="Assets\**\*" Exclude="Assets\**\*.meta" />
+  </ItemGroup>
+
+  <!--
+    s&box loads every mounts/<name>/<name>.dll at startup, and only cooked .shader_c files stamped with its own compiler
+    version, so the shaders are cooked in the install by its ShaderCompiler (framework-dependent, run through dotnet here so
+    it works on Linux too; it needs the install as its working directory and skips what is up to date).
+  -->
+  <Target Name="DeployToSbox" AfterTargets="Build" Condition="'$(DeployToSbox)' == 'true'">
+    <PropertyGroup>
+      <DeployDir>$([MSBuild]::NormalizePath('$(SboxDir)', 'mounts', 'oblivion'))</DeployDir>
+      <DeployAssetsDir>$([MSBuild]::NormalizePath('$(DeployDir)', 'Assets'))</DeployAssetsDir>
+      <ShaderCookLog>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)', 'shader-cook.log'))</ShaderCookLog>
+      <DotnetHost Condition="'$(DOTNET_HOST_PATH)' != ''">$(DOTNET_HOST_PATH)</DotnetHost>
+      <DotnetHost Condition="'$(DotnetHost)' == ''">dotnet</DotnetHost>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(SboxDir)/mounts')" Text="s&amp;box not found at $(SboxDir); pass -p:SboxDir=/path/to/sbox" />
+    <MakeDir Directories="$(DeployDir)" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(DeployDir)" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).pdb" DestinationFolder="$(DeployDir)" Condition="Exists('$(OutputPath)$(AssemblyName).pdb')" />
+    <Copy SourceFiles="@(MountAsset)" DestinationFiles="@(MountAsset->'$(DeployAssetsDir)/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+
+    <Exec Command="&quot;$(DotnetHost)&quot; &quot;$(SboxManagedDir)/ShaderCompiler.dll&quot; -slang -assets &quot;$(DeployAssetsDir)&quot; &gt; &quot;$(ShaderCookLog)&quot; 2&gt;&amp;1" WorkingDirectory="$(SboxDir)" IgnoreExitCode="true">
+      <Output TaskParameter="ExitCode" PropertyName="ShaderCookExitCode" />
+    </Exec>
+    <Error Condition="'$(ShaderCookExitCode)' != '0'" Text="ShaderCompiler exited with code $(ShaderCookExitCode); its log is $(ShaderCookLog)" />
+    <!-- The cooker can skip a source without a word and still exit 0, so check its outputs. -->
+    <ItemGroup>
+      <DeployedShader Include="$(DeployAssetsDir)/shaders/**/*.shader" />
+      <UncookedShader Include="@(DeployedShader)" Condition="!Exists('%(DeployedShader.FullPath)_c')" />
+    </ItemGroup>
+    <Error Condition="'@(UncookedShader)' != ''" Text="ShaderCompiler wrote no .shader_c for @(UncookedShader->'%(Filename)%(Extension)', ', '); its log is $(ShaderCookLog)" />
+    <Message Importance="high" Text="Deployed $(AssemblyName).dll to $(DeployDir) and cooked @(DeployedShader->Count()) shaders" />
+  </Target>
+
+</Project>
