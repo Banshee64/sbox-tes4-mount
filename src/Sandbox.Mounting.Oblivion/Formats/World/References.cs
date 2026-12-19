@@ -10,7 +10,15 @@ using Vector3 = System.Numerics.Vector3;
 public enum BaseKind { Static, Tree, Flora, Activator, Container, Door, Light, Furniture, Item }
 
 /// <summary>A base object with a model: what a placed reference (REFR) refers to.</summary>
-public sealed record BaseObject( uint FormId, BaseKind Kind, string EditorId, string Model );
+public sealed record BaseObject( uint FormId, BaseKind Kind, string EditorId, string Model )
+{
+	/// <summary>
+	/// The editor markers the game never draws outside the Construction Set (TESObject::IsMarker, filled by
+	/// TESDataHandler from these FormIDs): door, travel, north, prison, holy, temple, map and horse markers, XMarkerHeading
+	/// and XMarker.
+	/// </summary>
+	public bool IsMarker => FormId is 0x1 or 0x2 or 0x3 or 0x4 or 0x5 or 0x6 or 0x10 or 0x12 or 0x34 or 0x3B;
+}
 
 /// <summary>
 /// The base objects of a plugin that a REFR can place with a model of its own (MODL): statics, trees, flora, activators,

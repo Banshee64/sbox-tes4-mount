@@ -105,8 +105,8 @@ static class CellObjects
 		var result = new PreparedObjects();
 		foreach ( var reference in references )
 		{
-			if ( !bases.TryGet( reference.BaseFormId, out var baseObject ) || baseObject.Kind == BaseKind.Tree )
-				continue; // trees are SpeedTree (.spt), not NIF
+			if ( !bases.TryGet( reference.BaseFormId, out var baseObject ) || baseObject.Kind == BaseKind.Tree || baseObject.IsMarker )
+				continue; // trees are SpeedTree (.spt), not NIF; markers are editor-only
 			if ( !persistent.StartsEnabled( reference ) )
 				continue;
 			var model = GetPrepared( mount, baseObject.Model );

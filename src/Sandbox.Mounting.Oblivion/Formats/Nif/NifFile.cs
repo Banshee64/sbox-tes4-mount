@@ -57,7 +57,7 @@ public sealed class NifFile
 		int blockCount = (int)r.U32();
 		if ( userVersion >= 10 )
 		{
-			r.U32(); // user version 2
+			r.BsVersion = r.U32(); // user version 2: the Bethesda stream version
 			r.ShortString(); r.ShortString(); r.ShortString(); // creator, export info
 		}
 
@@ -75,7 +75,13 @@ public sealed class NifFile
 		{
 			string type = typeNames[typeIndex[i]];
 			if ( version < 0x0A020000 ) r.U32(); // 10.1.0.x: a zero before each block
-			var block = ReadBlock( r, type );
+			NifBlock block;
+			int at = r.Position;
+			try { block = ReadBlock( r, type ); }
+			catch ( Exception e ) when ( e is ArgumentOutOfRangeException or OverflowException or IndexOutOfRangeException )
+			{
+				throw new InvalidDataException( $"block {i} ({type}, at 0x{at:X}, previous {(i > 0 ? typeNames[typeIndex[i - 1]] : "none")}) misread: {e.Message}", e );
+			}
 			if ( block is null ) { stopped = type; break; }
 			block.Index = i;
 			blocks.Add( block );
@@ -132,7 +138,7 @@ public sealed class NifFile
 					uint clamp = r.U32(); r.U32(); // clamp, filter
 					uint uvSet = r.U32();
 					if ( r.Version <= 0x0A040001 ) r.Skip( 4 ); // PS2 L, K
-					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 8 + 4 + 4 ); // texture transform
+					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 ); // texture transform: translation, scale, rotation, method, centre
 					if ( slot == 5 ) r.Skip( 4 + 4 + 16 ); // bump: luma scale, offset, matrix
 					if ( slot == 0 ) { texturing.BaseSource = source; texturing.BaseUvSet = (int)uvSet; texturing.BaseClamp = clamp; }
 					if ( slot == 2 ) texturing.DarkSource = source;
@@ -144,7 +150,7 @@ public sealed class NifFile
 					if ( r.U8() == 0 ) continue;
 					r.I32(); r.U32(); r.U32(); r.U32();
 					if ( r.Version <= 0x0A040001 ) r.Skip( 4 );
-					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 8 + 4 + 4 );
+					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 );
 					r.U32(); // map id
 				}
 				return texturing;
@@ -272,6 +278,296 @@ public sealed class NifFile
 				r.U32(); // body flags
 				return block;
 			}
+			// Animation, particles, skinning, lights and constraints: read past, so the blocks after them are reached
+			// (the models are shown at rest). Layouts from nif.xml for Oblivion's versions.
+			case "NiControllerManager":
+				ReadTimeController( r );
+				r.U8(); // cumulative
+				r.Refs(); // sequences
+				r.I32(); // object palette
+				return Skipped( type );
+			case "NiControllerSequence":
+				ReadControllerSequence( r );
+				return Skipped( type );
+			case "NiTransformController":
+			case "NiKeyframeController":
+			case "NiAlphaController":
+			case "NiVisController":
+				ReadSingleInterpController( r );
+				return Skipped( type );
+			case "NiMaterialColorController":
+				ReadSingleInterpController( r );
+				r.U16(); // target colour
+				return Skipped( type );
+			case "NiTextureTransformController":
+				ReadSingleInterpController( r );
+				r.U8(); r.U32(); r.U32(); // shader map, slot, operation
+				return Skipped( type );
+			case "NiFlipController":
+				ReadSingleInterpController( r );
+				r.U32(); // slot
+				r.Refs(); // sources
+				return Skipped( type );
+			case "NiMultiTargetTransformController":
+				ReadInterpController( r );
+				r.Skip( 4 * r.U16() );
+				return Skipped( type );
+			case "NiGeomMorpherController":
+				ReadInterpController( r );
+				r.U16(); // flags
+				r.I32(); // data
+				r.U8(); // always update
+				int interpolators = (int)r.U32();
+				r.Skip( 4 * interpolators );
+				if ( r.Version >= 0x0A020000 && r.BsVersion > 9 ) r.Skip( 4 * (int)r.U32() );
+				return Skipped( type );
+			case "NiMorphData":
+			{
+				int morphs = (int)r.U32();
+				int vertices = (int)r.U32();
+				r.U8(); // relative
+				for ( int i = 0; i < morphs; i++ )
+				{
+					r.String(); // frame name
+					if ( r.BsVersion < 10 ) r.F32(); // legacy weight
+					r.Skip( 12 * vertices );
+				}
+				return Skipped( type );
+			}
+			case "NiTransformInterpolator":
+				r.Skip( 32 );
+				if ( r.Version <= 0x0A01006D ) r.Skip( 3 ); // TRS valid
+				r.I32();
+				return Skipped( type );
+			case "NiFloatInterpolator": r.F32(); r.I32(); return Skipped( type );
+			case "NiBoolInterpolator":
+			case "NiBoolTimelineInterpolator": r.U8(); r.I32(); return Skipped( type );
+			case "NiPoint3Interpolator": r.Skip( 12 ); r.I32(); return Skipped( type );
+			case "NiPathInterpolator": r.Skip( 2 + 4 + 4 + 4 + 2 + 4 + 4 ); return Skipped( type );
+			case "NiBlendTransformInterpolator":
+			case "NiBlendFloatInterpolator":
+			case "NiBlendPoint3Interpolator":
+			case "NiBlendBoolInterpolator":
+			{
+				if ( r.Version < 0x0A010070 ) return null; // the 10.1.0.106 layout: not seen on Oblivion's world models
+				byte flags = r.U8();
+				int size = r.U8();
+				r.F32(); // weight threshold
+				if ( (flags & 1) == 0 )
+					r.Skip( 4 + 16 + 17 * size );
+				if ( type == "NiBlendFloatInterpolator" ) r.F32();
+				else if ( type == "NiBlendPoint3Interpolator" ) r.Skip( 12 );
+				else if ( type == "NiBlendBoolInterpolator" ) r.U8();
+				return Skipped( type );
+			}
+			case "NiTransformData":
+			case "NiKeyframeData":
+			{
+				int rotations = (int)r.U32();
+				if ( rotations > 0 )
+				{
+					uint kind = r.U32();
+					if ( kind == 4 )
+					{
+						for ( int axis = 0; axis < 3; axis++ ) ReadKeyGroup( r, 4 );
+					}
+					else
+						r.Skip( rotations * (4 + 16 + (kind == 3 ? 12 : 0)) );
+				}
+				ReadKeyGroup( r, 12 ); // translations
+				ReadKeyGroup( r, 4 );  // scales
+				return Skipped( type );
+			}
+			case "NiFloatData": ReadKeyGroup( r, 4 ); return Skipped( type );
+			case "NiPosData": ReadKeyGroup( r, 12 ); return Skipped( type );
+			case "NiColorData": ReadKeyGroup( r, 16 ); return Skipped( type );
+			case "NiBoolData": ReadKeyGroup( r, 1 ); return Skipped( type );
+			case "NiVisData": r.Skip( 5 * (int)r.U32() ); return Skipped( type );
+			case "NiStringPalette": r.String(); r.U32(); return Skipped( type );
+			case "NiDefaultAVObjectPalette":
+			{
+				r.I32(); // scene
+				int count = (int)r.U32();
+				for ( int i = 0; i < count; i++ ) { r.String(); r.I32(); }
+				return Skipped( type );
+			}
+
+			case "NiParticleSystem":
+			case "NiMeshParticleSystem":
+			{
+				var particles = new NifAVObject { Type = type };
+				ReadAVObject( r, particles );
+				r.I32(); r.I32(); // data, skin instance
+				if ( r.U8() != 0 ) { r.String(); r.I32(); } // shader
+				r.U8(); // world space
+				r.Refs(); // modifiers
+				return particles;
+			}
+			case "NiPSysData":
+			case "NiMeshPSysData":
+				ReadParticleData( r, type );
+				return Skipped( type );
+			case "NiPSysUpdateCtlr":
+				ReadTimeController( r );
+				return Skipped( type );
+			case "NiPSysEmitterCtlr":
+				ReadSingleInterpController( r );
+				r.String(); // modifier name
+				r.I32(); // visibility interpolator
+				return Skipped( type );
+			case "NiPSysModifierActiveCtlr":
+			case "NiPSysGravityStrengthCtlr":
+			case "NiPSysEmitterInitialRadiusCtlr":
+			case "NiPSysEmitterSpeedCtlr":
+			case "NiPSysEmitterLifeSpanCtlr":
+			case "NiPSysEmitterDeclinationCtlr":
+			case "NiPSysEmitterDeclinationVarCtlr":
+			case "NiPSysEmitterPlanarAngleCtlr":
+			case "NiPSysEmitterPlanarAngleVarCtlr":
+			case "NiPSysInitialRotSpeedCtlr":
+			case "NiPSysInitialRotSpeedVarCtlr":
+			case "NiPSysInitialRotAngleCtlr":
+			case "NiPSysInitialRotAngleVarCtlr":
+				ReadSingleInterpController( r );
+				r.String(); // modifier name
+				return Skipped( type );
+			case "NiPSysPositionModifier":
+				ReadModifier( r );
+				return Skipped( type );
+			case "NiPSysColorModifier":
+			case "NiPSysColliderManager":
+				ReadModifier( r );
+				r.I32();
+				return Skipped( type );
+			case "NiPSysAgeDeathModifier":
+				ReadModifier( r );
+				r.U8(); r.I32();
+				return Skipped( type );
+			case "NiPSysBoundUpdateModifier":
+				ReadModifier( r );
+				r.U16();
+				return Skipped( type );
+			case "NiPSysSpawnModifier":
+				ReadModifier( r );
+				r.Skip( 2 + 4 + 2 + 2 + 4 * 4 );
+				if ( r.Version >= 0x0A020001 && r.Version <= 0x0A040001 ) r.F32();
+				return Skipped( type );
+			case "NiPSysGravityModifier":
+				ReadModifier( r );
+				r.Skip( 4 + 12 + 4 + 4 + 4 + 4 + 4 ); // object, axis, decay, strength, force type, turbulence, scale
+				if ( r.BsVersion > 16 ) r.U8();
+				return Skipped( type );
+			case "NiPSysGrowFadeModifier":
+				ReadModifier( r );
+				r.Skip( 4 + 2 + 4 + 2 );
+				return Skipped( type );
+			case "NiPSysRotationModifier":
+				ReadModifier( r );
+				r.F32();
+				if ( r.Version >= 0x14000002 ) r.Skip( 4 + 4 + 4 + 1 ); // speed variation, angle, angle variation, random sign
+				r.U8(); r.Skip( 12 ); // random axis, axis
+				return Skipped( type );
+			case "NiPSysDragModifier":
+				ReadModifier( r );
+				r.Skip( 4 + 12 + 4 + 4 + 4 );
+				return Skipped( type );
+			case "BSParentVelocityModifier":
+				ReadModifier( r );
+				r.F32();
+				return Skipped( type );
+			case "NiPSysBoxEmitter":
+				ReadEmitter( r ); r.I32(); r.Skip( 12 );
+				return Skipped( type );
+			case "NiPSysCylinderEmitter":
+				ReadEmitter( r ); r.I32(); r.Skip( 8 );
+				return Skipped( type );
+			case "NiPSysSphereEmitter":
+				ReadEmitter( r ); r.I32(); r.F32();
+				return Skipped( type );
+			case "NiPSysMeshEmitter":
+				ReadEmitter( r );
+				r.Refs();
+				r.Skip( 4 + 4 + 12 );
+				return Skipped( type );
+			case "NiPSysPlanarCollider":
+				r.Skip( 22 + 4 + 4 + 12 + 12 );
+				return Skipped( type );
+			case "NiPSysSphericalCollider":
+				r.Skip( 22 + 4 );
+				return Skipped( type );
+
+			case "NiSkinInstance":
+				r.I32(); // data
+				if ( r.Version >= 0x0A010065 ) r.I32(); // partition
+				r.I32(); // skeleton root
+				r.Refs(); // bones
+				return Skipped( type );
+			case "NiSkinData":
+			{
+				r.Skip( 52 ); // skin transform
+				int bones = (int)r.U32();
+				bool weights = r.U8() != 0;
+				for ( int i = 0; i < bones; i++ )
+				{
+					r.Skip( 52 + 16 );
+					int vertices = r.U16();
+					if ( weights ) r.Skip( 6 * vertices );
+				}
+				return Skipped( type );
+			}
+			case "NiSkinPartition":
+			{
+				int partitions = (int)r.U32();
+				for ( int p = 0; p < partitions; p++ )
+				{
+					int vertices = r.U16(), triangles = r.U16(), bones = r.U16(), strips = r.U16(), weights = r.U16();
+					r.Skip( 2 * bones );
+					if ( r.U8() != 0 ) r.Skip( 2 * vertices ); // vertex map
+					if ( r.U8() != 0 ) r.Skip( 4 * vertices * weights );
+					var lengths = new int[strips];
+					for ( int i = 0; i < strips; i++ ) lengths[i] = r.U16();
+					if ( r.U8() != 0 ) // faces
+					{
+						if ( strips != 0 ) foreach ( int length in lengths ) r.Skip( 2 * length );
+						else r.Skip( 6 * triangles );
+					}
+					if ( r.U8() != 0 ) r.Skip( vertices * weights ); // bone indices
+				}
+				return Skipped( type );
+			}
+
+			case "NiDirectionalLight":
+			case "NiAmbientLight":
+			case "NiPointLight":
+			{
+				var light = new NifAVObject { Type = type };
+				ReadAVObject( r, light );
+				if ( r.Version >= 0x0A01006A ) r.U8(); // switch state
+				r.Refs(); // affected nodes
+				r.Skip( 4 + 36 ); // dimmer, colours
+				if ( type == "NiPointLight" ) r.Skip( 12 );
+				return light;
+			}
+			case "NiFogProperty":
+			{
+				var block = new NifProperty { Type = type };
+				ReadObjectNet( r, block );
+				r.Skip( 2 + 4 + 12 );
+				return block;
+			}
+
+			case "bhkPrismaticConstraint": r.Skip( 16 + 140 ); return Skipped( type );
+			case "bhkLimitedHingeConstraint": r.Skip( 16 + 124 ); return Skipped( type );
+			case "bhkRagdollConstraint": r.Skip( 16 + 120 ); return Skipped( type );
+			case "bhkConvexSweepShape":
+			{
+				var block = new NifShapeContainer { Type = type };
+				block.Shapes = [r.I32()];
+				block.Material = r.U32();
+				r.F32(); r.Skip( 12 );
+				return block;
+			}
+
 			case "bhkSimpleShapePhantom":
 			{
 				var block = new NifShape { Type = type };
@@ -375,6 +671,91 @@ public sealed class NifFile
 		}
 	}
 
+	static NifBlock Skipped( string type ) => new() { Type = type };
+
+	static void ReadTimeController( Reader r ) => r.Skip( 4 + 2 + 16 + 4 ); // next, flags, frequency, phase, start, stop, target
+
+	static void ReadInterpController( Reader r )
+	{
+		ReadTimeController( r );
+		if ( r.Version >= 0x0A010068 && r.Version <= 0x0A01006C ) r.U8(); // manager controlled
+	}
+
+	static void ReadSingleInterpController( Reader r )
+	{
+		ReadInterpController( r );
+		r.I32(); // interpolator
+	}
+
+	static void ReadKeyGroup( Reader r, int valueSize )
+	{
+		int keys = (int)r.U32();
+		if ( keys == 0 ) return;
+		uint kind = r.U32();
+		r.Skip( keys * (4 + valueSize * (kind == 2 ? 3 : 1) + (kind == 3 ? 12 : 0)) );
+	}
+
+	static void ReadControllerSequence( Reader r )
+	{
+		r.String(); // name
+		int blocks = (int)r.U32();
+		r.U32(); // array grow by
+		for ( int i = 0; i < blocks; i++ )
+		{
+			r.I32(); r.I32(); // interpolator, controller
+			if ( r.Version < 0x0A020000 )
+			{
+				if ( r.Version <= 0x0A01006E ) { r.I32(); r.U16(); } // blend interpolator, index
+				r.U8(); // priority
+				for ( int s = 0; s < 5; s++ ) r.String();
+			}
+			else
+			{
+				r.U8(); // priority
+				r.I32(); r.Skip( 20 ); // palette, offsets
+			}
+		}
+		r.F32(); r.I32(); r.U32(); r.F32(); // weight, text keys, cycle type, frequency
+		if ( r.Version <= 0x0A040001 ) r.F32(); // phase
+		r.F32(); r.F32(); // start, stop
+		if ( r.Version == 0x0A01006A ) r.U8(); // play backwards
+		r.I32(); // manager
+		r.String(); // accum root name
+		if ( r.Version >= 0x0A010071 ) r.I32(); // string palette
+	}
+
+	static void ReadModifier( Reader r )
+	{
+		r.String(); r.U32(); r.I32(); r.U8(); // name, order, target, active
+	}
+
+	static void ReadEmitter( Reader r )
+	{
+		ReadModifier( r );
+		r.Skip( 6 * 4 + 16 + 4 ); // speed, declination, planar angle (and variations), colour, radius
+		if ( r.Version >= 0x0A040001 ) r.F32(); // radius variation
+		r.Skip( 8 ); // life span, variation
+	}
+
+	static void ReadParticleData( Reader r, string type )
+	{
+		var data = ReadGeometryBase( r, type );
+		int n = data.Vertices.Length > 0 ? data.Vertices.Length : data.VertexCount;
+		if ( r.U8() != 0 ) r.Skip( 4 * n ); // radii
+		r.U16(); // active
+		if ( r.U8() != 0 ) r.Skip( 4 * n ); // sizes
+		if ( r.U8() != 0 ) r.Skip( 16 * n ); // rotations
+		if ( r.Version >= 0x14000004 )
+		{
+			if ( r.U8() != 0 ) r.Skip( 4 * n ); // rotation angles
+			if ( r.U8() != 0 ) r.Skip( 12 * n ); // rotation axes
+		}
+		r.Skip( n * (r.Version <= 0x0A040001 ? 40 : 28) ); // particle info
+		if ( r.Version >= 0x14000002 && r.U8() != 0 ) r.Skip( 4 * n ); // rotation speeds
+		r.U16(); r.U16(); // added particles, base
+		if ( type == "NiMeshPSysData" ) throw new NotSupportedException( type );
+	}
+
 	/// <summary>bhkWorldObject: the shape, the Havok filter (layer in the low byte) and its creation info.</summary>
 	static void ReadWorldObject( Reader r, NifShape block )
 	{
@@ -404,11 +785,13 @@ public sealed class NifFile
 		block.Collision = r.I32();
 	}
 
-	static NifGeometryData ReadGeometryData( Reader r, string type )
+	/// <summary>NiGeometryData's own fields, shared by triangle and particle data.</summary>
+	static NifGeometryData ReadGeometryBase( Reader r, string type )
 	{
 		var data = new NifGeometryData { Type = type };
 		if ( r.Version >= 0x0A010072 ) r.I32(); // group id
 		int count = r.U16();
+		data.VertexCount = count;
 		r.U8(); r.U8(); // keep, compress flags
 		data.Vertices = r.U8() != 0 ? r.Vec3s( count ) : [];
 		ushort flags = r.U16();
@@ -433,6 +816,12 @@ public sealed class NifFile
 		data.UvSets = uvSets;
 		r.U16(); // consistency
 		if ( r.Version >= 0x14000004 ) r.I32(); // additional data
+		return data;
+	}
+
+	static NifGeometryData ReadGeometryData( Reader r, string type )
+	{
+		var data = ReadGeometryBase( r, type );
 		int triangles = r.U16();
 
 		var indices = new List<int>( triangles * 3 );
@@ -477,6 +866,7 @@ public sealed class NifFile
 		public readonly byte[] Bytes = bytes;
 		public int Position;
 		public uint Version;
+		public uint BsVersion;
 		public ReadOnlySpan<byte> Take( int n ) { var s = Bytes.AsSpan( Position, n ); Position += n; return s; }
 		public Vector4 Vec4() => new( F32(), F32(), F32(), F32() );
 		public void Skip( int n ) => Take( n );
@@ -525,6 +915,7 @@ public sealed class NifGeometry : NifAVObject
 
 public sealed class NifGeometryData : NifBlock
 {
+	public int VertexCount { get; internal set; }
 	public Vector3[] Vertices { get; internal set; }
 	public Vector3[] Normals { get; internal set; }
 	public Vector4[] Colors { get; internal set; }

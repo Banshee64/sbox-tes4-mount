@@ -56,7 +56,7 @@ public class ObjectTests( ITestOutputHelper output )
 			if ( !OblivionData.Archives.TryGet( "meshes\\" + path, out _ ) ) { missing++; continue; }
 			NifFile nif;
 			try { nif = NifFile.Read( OblivionData.Archives.Read( "meshes\\" + path ) ); }
-			catch ( Exception e ) when ( e is NotSupportedException or InvalidDataException ) { unsupported++; output.WriteLine( $"unsupported {path}: {e.Message}" ); continue; }
+			catch ( Exception e ) when ( e is NotSupportedException || e.Message.Contains( "not a Gamebryo" ) ) { unsupported++; output.WriteLine( $"unsupported {path}: {e.Message}" ); continue; }
 			catch ( Exception e ) { failed++; output.WriteLine( $"FAIL {path}: {e.Message}" ); continue; }
 			if ( !nif.Complete ) { incomplete++; stops[nif.StoppedAt] = stops.GetValueOrDefault( nif.StoppedAt ) + uses; }
 			var model = NifModel.Build( nif );
@@ -93,3 +93,72 @@ public class ObjectTests( ITestOutputHelper output )
 	}
 }
 
+
+public class ObjectSurvey( ITestOutputHelper output )
+{
+	[SkippableFact]
+	public void MarkersThatStillDraw()
+	{
+		OblivionData.Require();
+		var refs = new List<PlacedReference>();
+		foreach ( var cell in OblivionData.Tamriel.Cells )
+		{
+			refs.AddRange( CellReferences.Read( OblivionData.Master, cell.TemporaryGroupOffset ) );
+			refs.AddRange( CellReferences.Read( OblivionData.Master, cell.VisibleDistantGroupOffset ) );
+		}
+		for ( int x = -64; x < 70; x++ ) for ( int y = -70; y < 60; y++ ) refs.AddRange( OblivionData.TamrielPersistent.In( x, y ) );
+		foreach ( var g in refs.Where( r => OblivionData.TamrielPersistent.StartsEnabled( r ) )
+			.Select( r => OblivionData.BaseObjects.TryGet( r.BaseFormId, out var b ) ? b : null ).Where( b => b is not null && b.Kind != BaseKind.Tree )
+			.GroupBy( b => b.FormId ).OrderByDescending( g => g.Count() ) )
+		{
+			var b = g.First();
+			bool markerish = (b.EditorId ?? "").Contains( "marker", StringComparison.OrdinalIgnoreCase ) || b.Model.Contains( "marker", StringComparison.OrdinalIgnoreCase )
+				|| b.Kind == BaseKind.Door || b.Model.Contains( "ship", StringComparison.OrdinalIgnoreCase );
+			if ( !markerish ) continue;
+			string info;
+			try
+			{
+				var nif = NifFile.Read( OblivionData.Archives.Read( "meshes\\" + b.Model.ToLowerInvariant() ) );
+				var m = NifModel.Build( nif );
+				var bsx = nif.Blocks.OfType<NifExtraData>().FirstOrDefault( e => e.Type == "BSXFlags" );
+				info = $"parts {m.Parts.Count} complete {nif.Complete} stop {nif.StoppedAt} at {nif.Blocks.Count}/{nif.BlockCount} bsx {bsx?.Integer:X}";
+			}
+			catch ( Exception e ) { info = e.Message; }
+			output.WriteLine( $"{g.Count(),5} {b.Kind} {b.FormId:X8} {b.EditorId} {b.Model}: {info}" );
+		}
+	}
+
+	[SkippableFact]
+	public void DoorsAroundTalosBridge()
+	{
+		OblivionData.Require();
+		for ( int x = -1; x <= 7; x++ )
+			for ( int y = 11; y <= 19; y++ )
+			{
+				if ( !OblivionData.Tamriel.TryGet( x, y, out var cell ) ) continue;
+				var refs = CellReferences.Read( OblivionData.Master, cell.TemporaryGroupOffset )
+					.Concat( CellReferences.Read( OblivionData.Master, cell.VisibleDistantGroupOffset ) )
+					.Select( r => (r, persistent: false) )
+					.Concat( OblivionData.TamrielPersistent.In( x, y ).Select( r => (r, persistent: true) ) );
+				foreach ( var (r, persistent) in refs )
+				{
+					if ( !OblivionData.BaseObjects.TryGet( r.BaseFormId, out var b ) || b.Kind != BaseKind.Door ) continue;
+					var nif = NifFile.Read( OblivionData.Archives.Read( "meshes\\" + b.Model.ToLowerInvariant() ) );
+					output.WriteLine( $"cell {x},{y} {(persistent ? "P" : "T")} {b.EditorId} enabled {OblivionData.TamrielPersistent.StartsEnabled( r )} parts {NifModel.Build( nif ).Parts.Count} {b.Model} scale {r.Scale}" );
+				}
+			}
+	}
+
+	[SkippableTheory]
+	[InlineData( "Architecture\\Farmhouse\\FarmHouseDoor01.NIF" )]
+	[InlineData( "Architecture\\ImperialCity\\ICWallDoor01.NIF" )]
+	public void DoorParts( string model )
+	{
+		OblivionData.Require();
+		var nif = NifFile.Read( OblivionData.Archives.Read( "meshes\\" + model.ToLowerInvariant() ) );
+		foreach ( var b in nif.Blocks.OfType<NifAVObject>() )
+			output.WriteLine( $"{b.Index} {b.Type} '{b.Name}' flags {b.Flags:X} t {b.Translation} s {b.Scale} props [{string.Join( ",", b.Properties )}]" );
+		foreach ( var p in NifModel.Build( nif ).Parts )
+			output.WriteLine( $"part {p.Name}: {p.Positions.Length} verts {p.Indices.Length / 3} tris tex {p.Texture} alpha blend {p.AlphaBlend} test {p.AlphaTest} a {p.Alpha} vc {p.VertexColors} colors {p.Colors.Length} {(p.Colors.Length > 0 ? p.Colors[0].ToString() : "")}" );
+	}
+}
