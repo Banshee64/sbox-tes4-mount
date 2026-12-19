@@ -178,9 +178,11 @@ static class CellObjects
 			Texture = part.Texture is { } t && mount.Archives.TryGet( t, out _ ) ? t : null,
 			NormalMap = normalMap,
 			VertexColors = part.VertexColors && colors,
-			AlphaTest = part.AlphaTest,
-			AlphaBlend = part.AlphaBlend && !part.AlphaTest,
-			AlphaReference = part.AlphaThreshold / 255f,
+			// A blended part that writes depth (Gamebryo's default, the thatch eaves' stacked layers) can't be drawn so in
+			// s&box, whose translucent surfaces never write depth: draw it as a cutout at the engine's default cutoff instead
+			AlphaTest = part.AlphaTest || (part.AlphaBlend && part.DepthWrite),
+			AlphaBlend = part.AlphaBlend && !part.AlphaTest && !part.DepthWrite,
+			AlphaReference = part.AlphaTest ? part.AlphaThreshold / 255f : 0.5f,
 			Alpha = part.Alpha,
 			TwoSided = part.TwoSided,
 		};

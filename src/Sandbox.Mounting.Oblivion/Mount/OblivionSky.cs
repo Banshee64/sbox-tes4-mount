@@ -84,8 +84,8 @@ internal static class OblivionSky
 		box.Tint = Color.White;
 
 		// Fog, as Sky::UpdateFog sets it: the weather's Fog colour, linear from its FNAM near to far (day and night by the
-		// day basis), by distance from the camera. The game gives every shader but the sky's its BSFogProperty, as the
-		// engine's distance fog does when height fog is off (it leaves the sky alone then).
+		// day basis), by distance from the camera. The game gives every shader but the sky's its BSFogProperty, so the
+		// engine's fog must leave the sky alone: SkyAffect, 1 by default, fogs the sky as if at the far plane.
 		var fogObject = new GameObject( true, "fog" );
 		var volume = fogObject.AddComponent<PostProcessVolume>();
 		volume.SceneVolume = new Sandbox.Volumes.SceneVolume { Type = Sandbox.Volumes.SceneVolume.VolumeTypes.Infinite };
@@ -100,6 +100,7 @@ internal static class OblivionSky
 		fog.DistanceRange = new Vector2( state.FogNear, state.FogFar ) * OblivionUnits.Scale;
 		fog.FalloffExponent = 1;
 		fog.MaximumOpacity = 1;
+		fog.SkyAffect = 0;
 		fog.ColorSource = FogColorSource.Constant;
 		fog.Color = Linear( state.Color( WeatherColorType.Fog ) );
 		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: fog {state.Color( WeatherColorType.Fog ) * 255} from {state.FogNear} to {state.FogFar} game units" );

@@ -161,4 +161,21 @@ public class ObjectSurvey( ITestOutputHelper output )
 		foreach ( var p in NifModel.Build( nif ).Parts )
 			output.WriteLine( $"part {p.Name}: {p.Positions.Length} verts {p.Indices.Length / 3} tris tex {p.Texture} alpha blend {p.AlphaBlend} test {p.AlphaTest} a {p.Alpha} vc {p.VertexColors} colors {p.Colors.Length} {(p.Colors.Length > 0 ? p.Colors[0].ToString() : "")}" );
 	}
+
+	[SkippableFact]
+	public void ThatchAlpha()
+	{
+		OblivionData.Require();
+		var seen = new HashSet<string>();
+		foreach ( var path in OblivionData.Archives.Under( "meshes/architecture/farmhouse" ).Select( f => f.Path ).Where( p => p.EndsWith( ".nif" ) ).Take( 400 ) )
+		{
+			NifModel model;
+			try { model = NifModel.Build( NifFile.Read( OblivionData.Archives.Read( path ) ) ); } catch { continue; }
+			foreach ( var p in model.Parts.Where( p => p.Texture is { } t && (t.Contains( "thatch" ) || t.Contains( "hay" ) || t.Contains( "straw" )) ) )
+			{
+				var key = $"{p.Texture} blend {p.AlphaBlend} test {p.AlphaTest} ref {p.AlphaThreshold} two {p.TwoSided} zwrite {p.DepthWrite}";
+				if ( seen.Add( key ) ) output.WriteLine( $"{path}: {key}" );
+			}
+		}
+	}
 }

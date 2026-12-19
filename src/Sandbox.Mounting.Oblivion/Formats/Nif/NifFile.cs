@@ -184,9 +184,10 @@ public sealed class NifFile
 			}
 			case "NiZBufferProperty":
 			{
-				var block = new NifProperty { Type = type };
+				var block = new NifZBuffer { Type = type };
 				ReadObjectNet( r, block );
-				r.U16(); r.U32();
+				block.Flags = r.U16(); // bit 0 depth test, bit 1 depth write
+				r.U32(); // function
 				return block;
 			}
 			case "NiStencilProperty":
@@ -967,6 +968,12 @@ public sealed class NifVertexColorProperty : NifProperty
 {
 	public uint VertexMode { get; internal set; } = 2;
 	public uint LightingMode { get; internal set; } = 1;
+}
+
+public sealed class NifZBuffer : NifProperty
+{
+	public ushort Flags { get; internal set; } = 3;
+	public bool Write => (Flags & 2) != 0;
 }
 
 public sealed class NifStencil : NifProperty

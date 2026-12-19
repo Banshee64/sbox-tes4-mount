@@ -56,11 +56,13 @@ public struct OblivionObject : ISurface
 		o.Opacity = color.a * tint.a * MaterialAlpha;
 		o.AlphaTestReference = AlphaTestReference;
 
-		o.Normal = i.Normal;
+		// A two-sided part seen from behind is lit as its back (the game's shaders flip the normal for back faces)
+		float side = RenderBackfaces && !i.FrontFace ? -1 : 1;
+		o.Normal = i.Normal * side;
 		if ( HasNormal )
 		{
 			float3 n = i.Sample( Normal, i.Uv ).xyz * 2 - 1;
-			o.Normal = normalize( n.x * i.TangentU + n.y * i.TangentV + n.z * i.Normal );
+			o.Normal = normalize( n.x * i.TangentU + n.y * i.TangentV + n.z * i.Normal * side );
 		}
 		o.Roughness = 1;
 		o.Specular = false;

@@ -31,6 +31,8 @@ public sealed class NifMeshPart
 	public bool AlphaTest;
 	public byte AlphaThreshold;
 	public bool TwoSided;
+	/// <summary>Depth is written (NiZBufferProperty's write bit; Gamebryo's default when there is none).</summary>
+	public bool DepthWrite = true;
 }
 
 /// <summary>Collision for a model, in model space (game units): triangle meshes and convex pieces.</summary>
@@ -158,6 +160,8 @@ public sealed class NifModel
 			part.AlphaTest = (alpha.Flags & 0x200) != 0;
 			part.AlphaThreshold = alpha.Threshold;
 		}
+		if ( properties.GetValueOrDefault( "NiZBufferProperty" ) is NifZBuffer zbuffer )
+			part.DepthWrite = zbuffer.Write;
 		if ( properties.GetValueOrDefault( "NiStencilProperty" ) is NifStencil stencil )
 			part.TwoSided = stencil.TwoSided;
 
