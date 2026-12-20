@@ -20,7 +20,11 @@ public sealed class ActorCollision
 	public List<Capsule> Capsules { get; } = new();
 	/// <summary>The controller's radius: how close it keeps to walls (the agent's radius).</summary>
 	public float Radius { get; private set; }
-	/// <summary>fActorHeight: twice the box's half height.</summary>
+	/// <summary>
+	/// Twice the box's half height, for every actor. A deliberate departure: for a quadruped bhkCharacterController's
+	/// constructor sets its height (fHeight) to twice the longer horizontal extent, the length of the lying capsule; the
+	/// box's height is kept here because it is what the navigation agent needs.
+	/// </summary>
 	public float Height { get; private set; }
 	public bool Quadruped { get; private set; }
 

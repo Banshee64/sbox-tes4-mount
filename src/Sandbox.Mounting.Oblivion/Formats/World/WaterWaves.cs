@@ -104,6 +104,20 @@ public sealed class WaterWaves
 		return (t - MathF.Floor( t )) * 6.28319f - 3.14159f;
 	}
 
+	/// <summary>The twiddles e^(+πi m / half) of every stage, worked out once: stage s (half = 2^s) at [half - 1 + m].</summary>
+	static readonly double[] TwiddleRe = Twiddles( Math.Cos ), TwiddleIm = Twiddles( Math.Sin );
+
+	static double[] Twiddles( Func<double, double> f )
+	{
+		var table = new double[Size - 1];
+		for ( int half = 1; half < Size; half <<= 1 )
+		{
+			double angle = Math.PI / half;
+			for ( int m = 0; m < half; m++ ) table[half - 1 + m] = f( angle * m );
+		}
+		return table;
+	}
+
 	/// <summary>The butterfly passes: bit-reversed order, then radix-2 stages with twiddles e^(+2πi m / step), unscaled.</summary>
 	static void InverseFft( double[] re, double[] im, int start, int stride )
 	{
@@ -121,10 +135,9 @@ public sealed class WaterWaves
 		}
 		for ( int stage = 0, half = 1; stage < Log2Size; stage++, half <<= 1 )
 		{
-			double angle = Math.PI / half;
 			for ( int m = 0; m < half; m++ )
 			{
-				double wr = Math.Cos( angle * m ), wi = Math.Sin( angle * m );
+				double wr = TwiddleRe[half - 1 + m], wi = TwiddleIm[half - 1 + m];
 				for ( int i = m; i < Size; i += half * 2 )
 				{
 					int a = start + i * stride, b = start + (i + half) * stride;
