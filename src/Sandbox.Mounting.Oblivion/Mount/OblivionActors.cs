@@ -39,6 +39,30 @@ static class OblivionActors
 	public static ItemData Items = new();
 	public static string LeveledTag( uint formId ) => LeveledTagPrefix + formId.ToString( "x8" );
 
+	/// <summary>
+	/// Forgets everything from the last mount (a remount registers it all again): the records, the settings and the
+	/// caches built from them elsewhere (baked animations, sounds, sequences).
+	/// </summary>
+	public static void Reset()
+	{
+		Creatures.Clear();
+		Packages.Clear();
+		Leveled.Clear();
+		AnimatedModels.Clear();
+		Characters.Clear();
+		Outfits.Clear();
+		Settings = new Dictionary<string, float>();
+		FactionReactions = new Dictionary<uint, Dictionary<uint, int>>();
+		Movement = new( null );
+		Sounds = new Dictionary<uint, SoundRecord>();
+		SoundsByEditorId = new Dictionary<string, SoundRecord>();
+		Items = new();
+		ActorModels.Reset();
+		ActorLocomotion.Reset();
+		OblivionSounds.Reset();
+		NpcModelLoader.Reset();
+	}
+
 	public static float Setting( string name, float fallback ) => Settings.TryGetValue( name, out var v ) ? v : fallback;
 
 	/// <summary>The creature a leveled list gives, following nested lists (each entry equally likely here: the game also
@@ -54,7 +78,7 @@ static class OblivionActors
 	public static float TimeTillNextWander( int energy, float fatiguePercent = 1 )
 	{
 		float level = energy * Setting( "fAIEngergyLevelMult", 1 ) + Setting( "fAIEnergyLevelBase", 0 );
-		level *= Setting( "fFatigueBase", 1 ) - (1 - fatiguePercent) * Setting( "fFatigueMult", 0.5f );
+		level *= Setting( "fFatigueBase", 1.25f ) - (1 - fatiguePercent) * Setting( "fFatigueMult", 0.5f );
 		return Math.Max( (Setting( "fAIMaxWanderTime", 100 ) - level) * 0.5f, 0 );
 	}
 }

@@ -49,6 +49,8 @@ static class ModelResources
 		// Creatures and characters three ways: a ragdoll model for the spawn list (posing), the animated model (hidden from
 		// the spawn list), and an NPC menu prefab standing in its idle
 		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader, CreatureRecord Creature, uint Npc)>();
+		// a remount starts from nothing: the last mount's records and the caches built from them go
+		OblivionActors.Reset();
 		var settings = GameSettings.ReadFloats( mount.Master );
 		var movement = new ActorMovement( settings );
 		OblivionActors.Settings = settings;
@@ -73,16 +75,23 @@ static class ModelResources
 				var resolved = Equipment.Resolve( items, stats.Items, Equipment.LeveledItemLevel( stats, OblivionTargets.PlayerLevel ), new Random( (int)stats.FormId ) );
 				OblivionActors.Outfits[stats.FormId] = Equipment.Outfit( items, resolved, stats );
 			}
-			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: outfit for {stats.EditorId}: {e.Message}" ); }
+			catch ( Exception e ) { OblivionLog.Error( $"outfit for {stats.EditorId}", e ); }
 		}
+		// each actor's two models (ragdoll and animated) share one decoding of its skeleton and parts
 		foreach ( var npc in characters.Npcs.Values )
 			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
-				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null, npc.FormId) );
+			{
+				var body = new ActorBody();
+				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated, body ), null, npc.FormId) );
+			}
 		foreach ( var creature in Creatures.Read( mount.Master ).Values )
 		{
 			OblivionActors.Creatures[creature.FormId] = creature;
 			if ( !string.IsNullOrEmpty( creature.EditorId ) && creature.Parts.Length > 0 && mount.Archives.TryGet( creature.Skeleton, out _ ) )
-				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated ), creature, 0) );
+			{
+				var body = new ActorBody();
+				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated, body ), creature, 0) );
+			}
 		}
 		// leveled lists in the menu stand in for the creatures they pick from (each spawn picks one)
 		var menuLeveled = leveled.Values.Where( l => MenuActors.Contains( l.EditorId ) ).ToList();
@@ -197,18 +206,53 @@ sealed class TreeModelLoader( TreeRecord tree ) : PreparedModelLoader
 	protected override PreparedModel Prepare( OblivionMount mount ) => CellObjects.PrepareTreeForBrowsing( mount, tree );
 }
 
+/// <summary>
+/// An actor's decoded skeleton, skinned parts and ragdoll, which its ragdoll model and its animated model share: decoded
+/// once for both, and let go once both models are built.
+/// </summary>
+sealed class ActorBody
+{
+	readonly object _gate = new();
+	Lazy<PreparedActor> _body;
+	int _unbuilt = 2;
+
+	public PreparedActor Get( Func<PreparedActor> prepare )
+	{
+		Lazy<PreparedActor> body;
+		lock ( _gate ) body = _body ??= new Lazy<PreparedActor>( prepare );
+		return body.Value;
+	}
+
+	/// <summary>One of the two models is built (each reports once).</summary>
+	public void Built()
+	{
+		lock ( _gate )
+			if ( --_unbuilt <= 0 ) _body = null;
+	}
+}
+
 /// <summary>Builds a prepared actor on the main thread from one decoded on a worker thread.</summary>
-abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
+abstract class ActorModelLoader( bool animated, ActorBody body ) : ResourceLoader<OblivionMount>
 {
 	/// <summary>With the game's animations baked in (the NPC menu's models), or none (the spawn list's ragdolls).</summary>
 	protected bool Animated => animated;
 
-	protected abstract PreparedActor Prepare( OblivionMount mount );
+	/// <summary>The actor without animations: skeleton, skinned parts, ragdoll.</summary>
+	protected abstract PreparedActor PrepareBody( OblivionMount mount );
+
+	/// <summary>The animations its animated model bakes.</summary>
+	protected abstract IEnumerable<(string Name, string Path)> Animations( OblivionMount mount );
+
+	PreparedActor Prepare( OblivionMount mount )
+	{
+		var prepared = body.Get( () => PrepareBody( mount ) );
+		return Animated && prepared is not null ? ActorModels.WithAnimations( mount, prepared, Animations( mount ) ) : prepared;
+	}
 
 	PreparedActor TryPrepare( OblivionMount mount )
 	{
 		try { return Prepare( mount ); }
-		catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {Path}: {e.Message}" ); return null; }
+		catch ( Exception e ) { OblivionLog.Error( Path, e ); return null; }
 	}
 
 	// The decoding and baking run once on a worker thread; the model is built once on the main thread and kept, so the NPC
@@ -218,11 +262,24 @@ abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 	Model _built;
 
 	/// <summary>Starts decoding on a worker thread now, so building later only assembles the model.</summary>
-	public void PrepareInBackground( OblivionMount mount ) => Preparing( mount );
+	public void PrepareInBackground( OblivionMount mount )
+	{
+		if ( _built is null ) Preparing( mount );
+	}
 
 	Task<PreparedActor> Preparing( OblivionMount mount )
 	{
 		lock ( _gate ) return _preparing ??= Task.Run( () => TryPrepare( mount ) );
+	}
+
+	/// <summary>Builds the model once (main thread); the decoded data is let go after, the model keeps what it needs.</summary>
+	Model Finish( OblivionMount mount, PreparedActor actor )
+	{
+		if ( _built is not null ) return _built;
+		_built = ActorModels.Build( mount, actor, Path );
+		lock ( _gate ) _preparing = null;
+		body.Built();
+		return _built;
 	}
 
 	/// <summary>
@@ -236,7 +293,7 @@ abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 		if ( mount is null ) return null;
 		ThreadCheck.MainOnly( "actor BuildNow" );
 		var actor = Preparing( mount ).GetAwaiter().GetResult();
-		return actor is null ? null : _built ??= ActorModels.Build( mount, actor, Path );
+		return actor is null ? null : Finish( mount, actor );
 	}
 
 	public async Task<Model> BuildAsync()
@@ -247,7 +304,7 @@ abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 		var actor = await Preparing( mount );
 		if ( actor is null ) return null;
 		await GameTask.MainThread();
-		return _built ??= ActorModels.Build( mount, actor, Path );
+		return Finish( mount, actor );
 	}
 
 	protected override object Load() => BuildNow();
@@ -256,11 +313,13 @@ abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 }
 
 /// <summary>A creature: its skeleton, NIFZ parts and animations, looping idle when spawned.</summary>
-sealed class CreatureModelLoader( CreatureRecord creature, bool animated ) : ActorModelLoader( animated )
+sealed class CreatureModelLoader( CreatureRecord creature, bool animated, ActorBody body ) : ActorModelLoader( animated, body )
 {
-	protected override PreparedActor Prepare( OblivionMount mount ) => ActorModels.Prepare( mount, creature.EditorId, creature.Skeleton,
-		creature.Parts.Select( p => new ActorModels.PartSource( p ) ),
-		Animated ? ModelResources.Animations( mount, creature.Folder, creature.SpecialAnimations ) : [] );
+	protected override PreparedActor PrepareBody( OblivionMount mount ) => ActorModels.PrepareBody( mount, creature.EditorId, creature.Skeleton,
+		creature.Parts.Select( p => new ActorModels.PartSource( p ) ) );
+
+	protected override IEnumerable<(string Name, string Path)> Animations( OblivionMount mount ) =>
+		ModelResources.Animations( mount, creature.Folder, creature.SpecialAnimations );
 }
 
 /// <summary>
@@ -269,11 +328,11 @@ sealed class CreatureModelLoader( CreatureRecord creature, bool animated ) : Act
 /// head (its generic face) with ears, mouth, teeth, tongue and eyes, and the NPC's hair; a worn head item hides the face,
 /// a hair-slot item the hair and ears.
 /// </summary>
-sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) : ActorModelLoader( animated )
+sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated, ActorBody body ) : ActorModelLoader( animated, body )
 {
 	/// <summary>The animations a standing character needs: idles and moving, not the ~200 attack, cast and block sets.</summary>
-	static readonly string[] Animations =
-	[
+	static readonly HashSet<string> StandingAnimations = new( StringComparer.Ordinal )
+	{
 		"idle", "forward", "fastforward", "backward", "fastbackward", "left", "right", "fastleft", "fastright", "turnleft", "turnright",
 		"handtohandidle", "onehandidle", "twohandidle", "bowidle", "staffidle", "torchidle", "sneakidle", "sneakforward", "swimidle", "swimforward",
 		// characters walk with the "walk" groups (weapon away) and the "handtohand" ones (fists up), as the game names them
@@ -282,13 +341,20 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		"handtohandturnleft", "handtohandturnright", "handtohandequip", "handtohandunequip", "handtohandrecoil", "handtohandstagger",
 		"handtohandattackleft", "handtohandattackright", "handtohandattackpower", "handtohandattackforwardpower", "handtohandattackbackpower",
 		"handtohandattackleftpower", "handtohandattackrightpower", "handtohandblockidle", "handtohandblockhit",
-	];
+	};
 
-	/// <summary>The melee sets a character fights with: fists, one-handed and two-handed weapons (moving, attacks, blocks,
-	/// equipping, recoil), not the torch-holding variants.</summary>
-	static bool IsMeleeSet( string name ) =>
-		(name.StartsWith( "handtohand", StringComparison.Ordinal ) || name.StartsWith( "onehand", StringComparison.Ordinal ) || name.StartsWith( "twohand", StringComparison.Ordinal ))
+	/// <summary>The melee sets this character fights with (moving, attacks, blocks, equipping, recoil; not the torch-holding
+	/// variants): its fists, and the set of the weapon its outfit gives it (onehand or twohand), as its brain picks it.</summary>
+	static bool IsMeleeSet( string name, string weaponSet ) =>
+		(name.StartsWith( "handtohand", StringComparison.Ordinal ) || name.StartsWith( weaponSet, StringComparison.Ordinal ))
 		&& !name.Contains( "torch", StringComparison.Ordinal );
+
+	/// <summary>Forgets the last mount's FaceGen age control and part frames.</summary>
+	public static void Reset()
+	{
+		_ageControl = null;
+		_frames.Clear();
+	}
 
 	/// <summary>
 	/// The turn FaceGen gives geometry it has morphed (BSFaceGenManager, BipedAnim's helmet morph: MakeYRotation(−π/2) on the
@@ -307,8 +373,14 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 
 	enum Frame { None, FaceGen, PreTurned, Skinned }
 
+	/// <summary>Each part's frame, worked out once: many characters share their head parts and hair.</summary>
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Frame> _frames = new( StringComparer.OrdinalIgnoreCase );
+
 	/// <summary>Which frame a part's NIF is in: not a FaceGen part, FaceGen's (as its .tri), already turned, or skinned (model space, FaceGen's axes).</summary>
-	static Frame FaceFrame( OblivionMount mount, string path )
+	static Frame FaceFrame( OblivionMount mount, string path ) =>
+		path is null ? Frame.None : _frames.GetOrAdd( path, p => ReadFaceFrame( mount, p ) );
+
+	static Frame ReadFaceFrame( OblivionMount mount, string path )
 	{
 		if ( path is null || !mount.Archives.TryGet( System.IO.Path.ChangeExtension( path, ".egm" ), out _ ) ) return Frame.None;
 		try
@@ -434,7 +506,14 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		return result;
 	}
 
-	protected override PreparedActor Prepare( OblivionMount mount )
+	protected override IEnumerable<(string Name, string Path)> Animations( OblivionMount mount )
+	{
+		var weaponSet = OblivionCreatureNpc.WeaponSetFor( OblivionActors.Outfits.TryGetValue( npc.FormId, out var outfit ) ? outfit.Weapon : null );
+		return ModelResources.Animations( mount, Characters.AnimationFolder, npc.SpecialAnimations )
+			.Where( a => StandingAnimations.Contains( a.Name ) || IsMeleeSet( a.Name, weaponSet ) );
+	}
+
+	protected override PreparedActor PrepareBody( OblivionMount mount )
 	{
 		var race = data.Races[npc.Race];
 		int sex = npc.Female ? 1 : 0;
@@ -521,9 +600,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 			}
 		}
 
-		var animations = Animated ? ModelResources.Animations( mount, Characters.AnimationFolder, npc.SpecialAnimations )
-			.Where( a => Animations.Contains( a.Name ) || IsMeleeSet( a.Name ) ).ToList() : [];
-		return ActorModels.Prepare( mount, npc.EditorId, npc.Skeleton, parts, animations );
+		return ActorModels.PrepareBody( mount, npc.EditorId, npc.Skeleton, parts );
 	}
 }
 
@@ -545,13 +622,17 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 	}
 
 	/// <summary>The controller shape the game gives this actor (game units, the actor's own frame).</summary>
-	ActorCollision Collision( CreatureRecord creature, Model loaded, float scale )
+	ActorCollision Collision( CreatureRecord creature, Model loaded, float scale ) => Shape( Host, creature, loaded, scale );
+
+	/// <summary>The controller shape the game gives an actor (game units, the actor's own frame): a character the default
+	/// capsule, a creature the one from its skeleton's BSBound (else its model's bounding radius).</summary>
+	public static ActorCollision Shape( OblivionMount mount, CreatureRecord creature, Model loaded, float scale )
 	{
 		if ( creature is null ) return ActorCollision.Build( null, 1, 0, defaultShape: true );
 		(System.Numerics.Vector3, System.Numerics.Vector3)? bound = null;
 		try
 		{
-			var skeleton = global::Oblivion.Formats.Nif.NifFile.Read( Host.Archives.Read( creature.Skeleton ) );
+			var skeleton = global::Oblivion.Formats.Nif.NifFile.Read( mount.Archives.Read( creature.Skeleton ) );
 			if ( skeleton.Blocks.OfType<global::Oblivion.Formats.Nif.NifExtraData>().FirstOrDefault( b => b.Type == "BSBound" ) is { } b )
 				bound = (b.Center, b.Extents);
 		}
@@ -563,7 +644,7 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 
 	/// <summary>A point of the actor's frame (game units, facing +Y) on the prefab root: s&amp;box units, and turned to face
 	/// +X as the creature model is.</summary>
-	static Vector3 ToRoot( System.Numerics.Vector3 p, bool turned ) =>
+	public static Vector3 ToRoot( System.Numerics.Vector3 p, bool turned ) =>
 		(turned ? new Vector3( p.Y, -p.X, p.Z ) : new Vector3( p.X, p.Y, p.Z )) * OblivionUnits.Scale;
 
 	object Create( Model loaded )

@@ -10,8 +10,6 @@ using Oblivion.Formats.World;
 
 namespace Sandbox.Mounting.Oblivion;
 
-/// <summary>How fast each baked sequence of an actor model travels (s&amp;box units a second), by model resource name.</summary>
-/// <summary>A baked sequence's length (seconds) and text keys (seconds from its start).</summary>
 /// <summary>
 /// A sequence's length, text keys and the morph weights it drives (per model morph, a weight per frame at
 /// <paramref name="FrameRate"/>; null while it holds the morph at 0).
@@ -28,15 +26,41 @@ sealed record ActorSequence( float Duration, (float Time, string Text)[] TextKey
 		return weights[a] + (weights[b] - weights[a]) * (f - a);
 	}
 
-	/// <summary>When the attack lands: the first "Hit" key (keys may carry several lines).</summary>
-	public float? Hit => TextKeys.Where( k => k.Text.Split( '\n' ).Any( l => l.Trim().Equals( "Hit", StringComparison.OrdinalIgnoreCase ) ) )
-		.Select( k => (float?)k.Time ).FirstOrDefault();
+	/// <summary>When the attack lands: the first "Hit" key.</summary>
+	public float? Hit => KeyTime( "Hit" );
+
+	/// <summary>When the first key holding this line comes (a key may carry several lines, one per text line), or null.</summary>
+	public float? KeyTime( string line )
+	{
+		foreach ( var (time, text) in TextKeys )
+			if ( HasLine( text, line ) ) return time;
+		return null;
+	}
+
+	/// <summary>Whether a text key holds a line (case ignored, spaces round it ignored).</summary>
+	public static bool HasLine( string text, string line )
+	{
+		if ( text is null ) return false;
+		foreach ( var part in text.Split( '\n' ) )
+			if ( part.Trim().Equals( line, StringComparison.OrdinalIgnoreCase ) ) return true;
+		return false;
+	}
 }
 
 static class ActorLocomotion
 {
+	/// <summary>How fast each baked sequence of an actor model travels (s&amp;box units a second), by model resource name.</summary>
 	static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, float>> _speeds = new( StringComparer.OrdinalIgnoreCase );
 	static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, ActorSequence>> _sequences = new( StringComparer.OrdinalIgnoreCase );
+	static readonly ConcurrentDictionary<string, string[]> _morphs = new( StringComparer.OrdinalIgnoreCase );
+
+	/// <summary>Forgets the last mount's models.</summary>
+	public static void Reset()
+	{
+		_speeds.Clear();
+		_sequences.Clear();
+		_morphs.Clear();
+	}
 
 	public static void RegisterSequences( string model, IReadOnlyDictionary<string, ActorSequence> sequences, string[] animatedMorphs = null )
 	{
@@ -47,9 +71,7 @@ static class ActorLocomotion
 
 	/// <summary>The model's morphs that its sequences drive ("geometry|frame").</summary>
 	public static string[] AnimatedMorphs( string model ) =>
-		model is not null && _morphs.TryGetValue( Normalise( model ), out var m ) ? m : [];
-
-	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> _morphs = new();
+		model is not null && _morphs.TryGetValue( Normalise( model ), out var m ) ? m : null;
 
 	public static IReadOnlyDictionary<string, ActorSequence> Sequences( string model ) =>
 		model is not null && _sequences.TryGetValue( Normalise( model ), out var s ) ? s : null;
@@ -100,37 +122,45 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	/// would attack a player on sight (its engage score against the player stand-ins, and it doesn't flee at full health) is a
 	/// monster, which allies and enemies fight and citizens fear; any other is a citizen, wildlife.
 	/// </summary>
-	public override string Faction => Stats is { } s && HostileToPlayers( s ) ? Factions.Monster : Factions.Citizen;
+	public override string Faction => Stats is not null && HostileToPlayers() ? Factions.Monster : Factions.Citizen;
 
-	static bool HostileToPlayers( ActorStats s ) =>
-		Formulas.WantsEngageCombat( s.Aggression, Formulas.Disposition( s.Personality, OblivionTargets.PlayerPersonality, 0, false ), 500 ) > 0
-		&& !Formulas.ChoosesFlee( s.Confidence, 1, Formulas.AttackDamage( s, 1, OblivionTargets.PlayerLevel ) );
+	bool HostileToPlayers() =>
+		Formulas.WantsEngageCombat( Stats.Aggression, Formulas.Disposition( Stats.Personality, OblivionTargets.PlayerPersonality, 0, false ), 500 ) > 0
+		&& !ChoosesFlee( 1 );
 
 	/// <summary>Its actor values for the AI (creature or character).</summary>
 	public ActorStats Stats { get; private set; }
 
 	string _sequence;
-	IReadOnlyDictionary<string, float> _speeds;
 
 	protected override void OnStart()
 	{
 		_sinceStart = 0;
 		_home = WorldPosition;
-		Identify();
-		SetUpHealth();
+		// a prefab normally wires these by reference; this component is added at runtime, so it finds them itself (the
+		// renderer first: a leveled list's pick swaps its model, and its speeds come from the model)
 		Renderer ??= GameObject.GetComponentInChildren<SkinnedModelRenderer>();
-		// a prefab normally wires these by reference; this component is added at runtime, so it finds them itself
 		Animation ??= GetComponent<AnimationLayer>();
 		if ( GetComponent<NavigationLayer>() is { } navigation ) SetMovement( navigation );
+		Identify();
+		SetUpHealth();
 		// a map that has no navmesh of its own gets one (Tamriel's streamer builds tiles around loaded cells instead)
 		if ( !Scene.NavMesh.IsEnabled && !StreamerWatcher.IsOblivionWorld( Scene ) )
 			Scene.NavMesh.IsEnabled = true;
 		base.OnStart();
 	}
 
+	protected override void OnDestroy()
+	{
+		_placementHook?.Dispose();
+		_placementHook = null;
+		base.OnDestroy();
+	}
+
 	/// <summary>Which creature this is, from the prefab's tag; a leveled list picks one and wears its model.</summary>
 	void Identify()
 	{
+		CreatureRecord picked = null;
 		foreach ( var tag in GameObject.Tags.TryGetAll() )
 		{
 			if ( tag.StartsWith( OblivionActors.NpcTagPrefix ) && uint.TryParse( tag[OblivionActors.NpcTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var npc ) )
@@ -139,12 +169,8 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 				Creature ??= OblivionActors.Creatures.GetValueOrDefault( crea );
 			else if ( tag.StartsWith( OblivionActors.LeveledTagPrefix ) && uint.TryParse( tag[OblivionActors.LeveledTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var list ) )
 			{
-				var picked = OblivionActors.Pick( list, _random );
-				if ( picked is not null && picked != Creature )
-				{
-					Creature = picked;
-					_ = WearModelOf( picked );
-				}
+				if ( OblivionActors.Pick( list, _random ) is { } pick && pick != Creature )
+					Creature = picked = pick;
 			}
 		}
 		if ( Creature is not null ) Stats = ActorStats.From( Creature );
@@ -154,6 +180,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		if ( !string.IsNullOrWhiteSpace( Stats.Name ) ) DisplayName = Stats.Name;
 		SetUpEquipment();
 		ApplySpeeds();
+		if ( picked is not null ) _ = WearModelOf( picked );
 	}
 
 	IReadOnlyDictionary<string, float> _speedsAppliedFor;
@@ -167,12 +194,13 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	/// walk speed (Actor::SetAnimationMoveSpeed: "if (GetActorType()) fspeed = GetRunSpeed(); else fspeed = GetWalkSpeed();",
 	/// type 0 being a creature): the run formula is only for characters. So a creature walks at walk speed × scale and runs
 	/// at walk speed × (fastforward travel ÷ forward travel) × scale, at walking pace if it has no fastforward group.
-	/// Walking unless a package says run (the layer runs beyond RunDistance).
+	/// Walking unless its package says run (the layer runs beyond RunDistance).
 	/// </summary>
 	void ApplySpeeds()
 	{
 		if ( Stats is null || GetComponent<NavigationLayer>() is not { } navigation ) return;
-		var anims = _speeds ?? ActorLocomotion.Get( Renderer?.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer?.Model?.Name );
+		RefreshModel();
+		var anims = _speeds;
 		float scale = Scale;
 		if ( Stats.IsCreature )
 		{
@@ -191,7 +219,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 			navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
 			navigation.RunSpeed = OblivionActors.Movement.Run( walk, Stats.Athletics ) * scale * OblivionUnits.Scale;
 		}
-		navigation.RunDistance = float.MaxValue;
+		navigation.RunDistance = Package?.AlwaysRun == true ? 0 : float.MaxValue;
 		if ( GetComponent<NavMeshAgent>() is { } agent )
 		{
 			agent.MaxSpeed = Math.Max( navigation.WalkSpeed, navigation.RunSpeed );
@@ -201,28 +229,99 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		_speedsAppliedFighting = CombatTarget.IsValid();
 	}
 
+	/// <summary>A leveled list's pick: its animated model, its base scale (BNAM) and its controller shape, as its own prefab has.</summary>
 	async System.Threading.Tasks.Task WearModelOf( CreatureRecord creature )
 	{
 		if ( !OblivionActors.AnimatedModels.TryGetValue( creature.FormId, out var loader ) ) return;
-		var model = await loader.BuildAsync();
-		if ( model is null || model.IsError || !Renderer.IsValid() ) return;
-		Renderer.Model = model;
-		_speeds = null;
-		_sequence = null;
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: leveled creature '{GameObject.Name}' is {creature.EditorId}" );
+		Model model;
+		try { model = await loader.BuildAsync(); }
+		catch ( Exception e ) { OblivionLog.Error( $"leveled creature {creature.EditorId}'s model", e ); return; }
+		if ( !this.IsValid() || Creature != creature || model is not { IsError: false } || !Renderer.IsValid() ) return;
+		float scale = creature.BaseScale > 0 ? creature.BaseScale : 1;
+		if ( !ReferenceEquals( Renderer.Model, model ) )
+		{
+			Renderer.Model = model;
+			_sequence = null;
+			_action = null;
+		}
+		Renderer.LocalScale = scale;
+		RefreshModel();
+		ApplySpeeds();
+		FitShape( creature, model, scale );
+		OblivionLog.Debug( $"leveled creature '{GameObject.Name}' is {creature.EditorId}" );
 	}
 
 	/// <summary>
-	/// Whether it's indoors, for IsInInterior. An Oblivion world space is outdoors; on another map it's indoors if there's
-	/// something solid above it (the game asks its cell, which other maps don't have).
+	/// The controller shape of the creature it is: the agent's radius and height and the capsules, as ActorPrefab builds them
+	/// for that creature (left alone where the capsule count differs from the prefab's).
 	/// </summary>
-	bool IsInterior()
+	void FitShape( CreatureRecord creature, Model model, float scale )
 	{
-		if ( StreamerWatcher.IsOblivionWorld( Scene ) ) return false;
+		if ( OblivionMount.Current is not { } mount ) return;
+		ActorCollision shape;
+		try { shape = ActorPrefab.Shape( mount, creature, model, scale ); }
+		catch ( Exception e ) { OblivionLog.Error( $"leveled creature {creature.EditorId}'s shape", e ); return; }
+		if ( GetComponent<NavMeshAgent>() is { } agent )
+		{
+			agent.Radius = shape.Radius * OblivionUnits.Scale;
+			agent.Height = shape.Height * OblivionUnits.Scale;
+		}
+		var capsules = GetComponents<CapsuleCollider>().ToArray();
+		if ( capsules.Length != shape.Capsules.Count ) return;
+		for ( int i = 0; i < capsules.Length; i++ )
+		{
+			var k = shape.Capsules[i];
+			capsules[i].Radius = k.Radius * OblivionUnits.Scale;
+			capsules[i].Start = ActorPrefab.ToRoot( k.A, true );
+			capsules[i].End = ActorPrefab.ToRoot( k.B, true );
+		}
+	}
+
+	// --- the model's registered data, looked up once per model (the lookups normalise its path)
+
+	Model _modelLooked;
+	bool _modelFound;
+	TimeSince _sinceModelLookup;
+	IReadOnlyDictionary<string, float> _speeds;
+	IReadOnlyDictionary<string, ActorSequence> _sequences;
+	string[] _animatedMorphs = [];
+
+	/// <summary>The playing model's travel speeds, sequences and animated morphs, found again only when the model changes
+	/// (or, while it isn't registered, once a second).</summary>
+	void RefreshModel()
+	{
+		var model = Renderer.IsValid() ? Renderer.Model : null;
+		if ( ReferenceEquals( model, _modelLooked ) && (_modelFound || _sinceModelLookup < 1) ) return;
+		_modelLooked = model;
+		_sinceModelLookup = 0;
+		_speeds = ActorLocomotion.Get( model?.ResourcePath ) ?? ActorLocomotion.Get( model?.Name );
+		_sequences = ActorLocomotion.Sequences( model?.ResourcePath ) ?? ActorLocomotion.Sequences( model?.Name );
+		_animatedMorphs = ActorLocomotion.AnimatedMorphs( model?.ResourcePath ) ?? ActorLocomotion.AnimatedMorphs( model?.Name ) ?? [];
+		_modelFound = model is null || _sequences is not null;
+	}
+
+	// --- where it is: an Oblivion world space, indoors or out, checked once a second
+
+	bool _interior, _worldChecked;
+	TimeSince _sinceWorldCheck;
+
+	/// <summary>
+	/// Whether it's indoors, for IsInInterior. An Oblivion world space is outdoors; on another map it's indoors if there's
+	/// something solid above it (the game asks its cell, which other maps don't have). Looked again once a second.
+	/// </summary>
+	public bool IsInterior()
+	{
+		if ( _worldChecked && _sinceWorldCheck < 1 ) return _interior;
+		_worldChecked = true;
+		_sinceWorldCheck = 0;
+		if ( StreamerWatcher.IsOblivionWorld( Scene ) ) return _interior = false;
 		var from = WorldPosition + Vector3.Up * 40;
 		var hit = Scene.Trace.Ray( from, from + Vector3.Up * 4096 ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "npc", "player" ).Run();
-		return hit.Hit;
+		return _interior = hit.Hit;
 	}
+
+	/// <summary>Outdoors (the game's exterior cells: detection and flee distances are longer there).</summary>
+	public bool Exterior => !IsInterior();
 
 	/// <summary>A condition function, as far as the mount can answer it (null: not supported, so the condition fails).</summary>
 	float? Evaluate( Condition condition ) => condition.Function switch
@@ -231,27 +330,44 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		_ => null,
 	};
 
+	bool _packageChecked, _wanderStale = true;
+	TimeSince _sincePackageCheck;
+
 	protected override BaseSchedule SelectSchedule()
 	{
 		if ( SelectCombatSchedule() is { } combat ) return combat;
-		// the first package whose conditions hold runs, as the game's package list does
-		var package = Stats?.Packages?.Select( f => OblivionActors.Packages.GetValueOrDefault( f ) )
-			.FirstOrDefault( p => p is not null && p.ConditionsHold( Evaluate ) );
-		if ( package != Package )
+		// the first package whose conditions hold runs, as the game's package list does; the list is looked through again
+		// once a second (stand-in interval: the engine asks for a schedule every frame)
+		if ( !_packageChecked || _sincePackageCheck > 1 )
 		{
-			Package = package;
-			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Stats?.EditorId}) runs package {package?.EditorId ?? "none"}" );
-			if ( GetComponent<NavigationLayer>() is { } navigation )
-				navigation.RunDistance = package?.AlwaysRun == true ? 0 : float.MaxValue;
+			_packageChecked = true;
+			_sincePackageCheck = 0;
+			PackageRecord package = null;
+			if ( Stats?.Packages is { } packages )
+				foreach ( var formId in packages )
+					if ( OblivionActors.Packages.GetValueOrDefault( formId ) is { } p && p.ConditionsHold( Evaluate ) ) { package = p; break; }
+			if ( package != Package )
+			{
+				Package = package;
+				_wanderStale = true;
+				OblivionLog.Debug( $"creature '{GameObject.Name}' ({Stats?.EditorId}) runs package {package?.EditorId ?? "none"}" );
+				if ( GetComponent<NavigationLayer>() is { } navigation )
+					navigation.RunDistance = package?.AlwaysRun == true ? 0 : float.MaxValue;
+			}
 		}
-		if ( package is null || package.Type != PackageRecord.Wander )
+		if ( Package is not { } current || current.Type != PackageRecord.Wander )
 			return null; // only Wander so far: other packages stand
 
 		var wander = GetSchedule<OblivionWanderSchedule>();
-		wander.Home = _home;
-		wander.Radius = package.Radius;
-		wander.Interior = IsInterior();
-		wander.Energy = Stats.Energy;
+		bool interior = IsInterior();
+		if ( _wanderStale || wander.Interior != interior )
+		{
+			_wanderStale = false;
+			wander.Home = _home;
+			wander.Radius = current.Radius;
+			wander.Interior = interior;
+			wander.Energy = Stats.Energy;
+		}
 		return wander;
 	}
 
@@ -259,6 +375,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	{
 		base.OnUpdate();
 		if ( Health <= 0 ) return;
+		RefreshModel();
 		UpdateCombatAwareness();
 		UpdateFlee();
 		UpdateEquipment();
@@ -268,24 +385,25 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		Diagnose();
 	}
 
-	RealTimeSince _sinceStart;
+	TimeSince _sinceStart;
 	int _reports;
 
-	/// <summary>For the first half minute, how the creature is getting on, every five seconds (to find why one stands still).</summary>
+	/// <summary>With oblivion_debug on, for the first half minute, how the creature is getting on, every five seconds (to find
+	/// why one stands still).</summary>
 	void Diagnose()
 	{
-		if ( _reports >= 6 || _sinceStart < 5 * (_reports + 1) ) return;
+		if ( !OblivionLog.DebugEnabled || _reports >= 6 || _sinceStart < 5 * (_reports + 1) ) return;
 		_reports++;
 		var agent = GetComponent<NavMeshAgent>();
 		var nav = Scene.NavMesh;
 		var closest = nav.IsEnabled ? nav.GetClosestPoint( WorldPosition, 200 ) : null;
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}': schedule {ActiveSchedule?.GetType().Name ?? "none"}, " +
+		OblivionLog.Debug( $"creature '{GameObject.Name}': schedule {ActiveSchedule?.GetType().Name ?? "none"}, " +
 			$"navigating {agent?.IsNavigating}, target {agent?.TargetPosition}, speed {agent?.Velocity.WithZ( 0 ).Length:0.0}, max {agent?.MaxSpeed:0.0}, " +
 			$"path grids {PathGridStore.Count} cells, navmesh {(nav.IsEnabled ? closest is { } c ? $"{c.Distance( WorldPosition ):0} away" : "none within 200" : "off")}, sequence {_sequence}" );
 	}
 
 	float _smoothedSpeed;
-	RealTimeSince _sinceSequenceChange = 10;
+	TimeSince _sinceSequenceChange = 10;
 
 	/// <summary>
 	/// Idle, walk or run, as the game picks its movement animation from whether the actor is moving and how fast, not from
@@ -296,13 +414,12 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	void Animate()
 	{
 		if ( !Renderer.IsValid() || PlayingAction ) return;
-		_speeds ??= ActorLocomotion.Get( Renderer.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer.Model?.Name );
 		if ( _speeds is not null && !ReferenceEquals( _speeds, _speedsAppliedFor ) ) ApplySpeeds(); // the model (and its travel) is known now
 		else if ( Stats is { IsCreature: false } && CombatTarget.IsValid() != _speedsAppliedFighting ) ApplySpeeds(); // fists up or down
 		var agent = GetComponent<NavMeshAgent>();
 		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
 		_smoothedSpeed += (speed - _smoothedSpeed) * Math.Clamp( Time.Delta * 6, 0, 1 );
-		float scale = Renderer.LocalScale.x > 0 ? Renderer.LocalScale.x : 1; // a scaled model's root travels scaled
+		float scale = Scale; // a scaled model's root travels scaled
 		bool moving = agent.IsValid() && agent.IsNavigating && _smoothedSpeed > 4;
 
 		string sequence = "idle";
