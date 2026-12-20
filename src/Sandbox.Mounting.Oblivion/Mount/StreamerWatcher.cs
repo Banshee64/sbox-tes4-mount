@@ -38,12 +38,32 @@ static class StreamerWatcher
 		}
 	}
 
+	static long _queuedAt;
+
+	/// <summary>
+	/// Queues a scan on the main thread, one at a time; a scan still not run after 3 s is taken as dropped (a game load
+	/// can clear the main thread's queue) and queued again, or the watcher would stop for good.
+	/// </summary>
 	static void Queue()
 	{
-		if ( Interlocked.Exchange( ref _queued, 1 ) == 1 )
+		long now = Environment.TickCount64;
+		if ( Interlocked.Exchange( ref _queued, 1 ) == 1 && now - Interlocked.Read( ref _queuedAt ) < 3000 )
 			return;
-		MainThread.Queue( Scan );
+		Interlocked.Exchange( ref _queuedAt, now );
+		MainThread.Queue( SafeScan );
 	}
+
+	static void SafeScan()
+	{
+		try { Scan(); }
+		catch ( Exception e )
+		{
+			_queued = 0;
+			if ( _scanFailures++ < 3 ) Sandbox.Internal.GlobalGameNamespace.Log.Warning( e, $"Oblivion: the scene watcher failed: {e}" );
+		}
+	}
+
+	static int _scanFailures;
 
 	static void Scan()
 	{
