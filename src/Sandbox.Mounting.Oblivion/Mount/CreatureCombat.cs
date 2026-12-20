@@ -25,11 +25,18 @@ static class OblivionTargets
 
 	public static bool IsPlayer( GameObject go ) => go.IsValid() && go.Root.GetComponentInChildren<PlayerController>() is not null;
 
+	/// <summary>
+	/// Whether a target is still alive: an NPC (ours or s&amp;box's, even once its brain is switched off for the ragdoll) by
+	/// its health and corpse state, a player by their health. Anything else isn't an actor, so it isn't fought.
+	/// </summary>
 	public static bool IsAlive( GameObject go )
 	{
 		if ( !go.IsValid() ) return false;
-		var damageable = go.Root.GetComponentInChildren<Component.IDamageable>();
-		return damageable is null || damageable.Health > 0;
+		var root = go.Root;
+		if ( root.Tags.Has( "ragdoll" ) ) return false;
+		if ( root.GetComponentInChildren<BaseNpc>( true ) is { } npc ) return npc.IsValid() && npc.Enabled && npc.Health > 0;
+		if ( IsPlayer( root ) ) return root.GetComponentInChildren<Component.IDamageable>() is not { } d || d.Health > 0;
+		return false;
 	}
 
 	/// <summary>Whether a player holds a weapon (the sandbox's PlayerInventory.ActiveWeapon), found by name: the mount can't
@@ -238,6 +245,9 @@ partial class OblivionCreatureNpc
 
 	void EnterCombat( GameObject target, string why )
 	{
+		// an s&amp;box NPC it goes for knows it's under attack straight away, as an actor in the game would
+		if ( target.Root.GetComponentInChildren<BaseNpc>() is { } other && other is not OblivionCreatureNpc )
+			other.SetRelationship( GameObject, Disposition.Hostile, 10 );
 		CombatTarget = target;
 		_sinceDetected = 0;
 		Fleeing = false;
@@ -273,6 +283,10 @@ partial class OblivionCreatureNpc
 			Log( $"flees (flee score {Formulas.FleeScore( Creature.Confidence, health ):0.0} over melee {Formulas.MeleeScore( AttackDamage ):0.0}, health {health:P0})" );
 		}
 	}
+
+	/// <summary>Whoever it's fighting is its enemy, for the engine's NPC code as well.</summary>
+	public override Relationship GetRelationship( GameObject other ) =>
+		CombatTarget.IsValid() && other.IsValid() && other.Root == CombatTarget.Root ? new Relationship( Disposition.Hostile, 10 ) : base.GetRelationship( other );
 
 	protected override void OnDamaged( Component.IDamageable.DamageEvent e )
 	{

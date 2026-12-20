@@ -95,7 +95,16 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	Vector3 _home;
 	static readonly Random _random = new();
 
-	public override string Faction => "oblivion_creature";
+	/// <summary>
+	/// The engine NPC faction it shows s&amp;box's own NPCs, so their senses treat it right from the start: a creature the game
+	/// would attack a player on sight (its engage score against the player stand-ins, and it doesn't flee at full health) is a
+	/// monster, which allies and enemies fight and citizens fear; any other is a citizen, wildlife.
+	/// </summary>
+	public override string Faction => Creature is { } c && HostileToPlayers( c ) ? Factions.Monster : Factions.Citizen;
+
+	static bool HostileToPlayers( CreatureRecord c ) =>
+		Formulas.WantsEngageCombat( c.Aggression, Formulas.Disposition( c.Personality, OblivionTargets.PlayerPersonality, 0, false ), 500 ) > 0
+		&& !Formulas.ChoosesFlee( c.Confidence, 1, Formulas.CreatureAttackDamage( c, 1, OblivionTargets.PlayerLevel ) );
 
 	string _sequence;
 	IReadOnlyDictionary<string, float> _speeds;
@@ -135,14 +144,32 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		}
 		if ( Creature is null ) return;
 
-		// the game's speeds, walking unless a package says run (the layer runs beyond RunDistance)
-		if ( GetComponent<NavigationLayer>() is { } navigation )
-		{
-			float walk = OblivionActors.Movement.CreatureWalk( Creature.Speed );
-			navigation.WalkSpeed = walk * OblivionUnits.Scale;
-			navigation.RunSpeed = OblivionActors.Movement.Run( walk, Creature.Combat ) * OblivionUnits.Scale;
-			navigation.RunDistance = float.MaxValue;
-		}
+		ApplySpeeds();
+	}
+
+	IReadOnlyDictionary<string, float> _speedsAppliedFor;
+
+	/// <summary>
+	/// The game's movement speeds as its creatures actually cover ground. A high-process actor moves by its animation's root
+	/// motion, the group's travel per second times a multiplier set so the walk group goes at the walk or run speed
+	/// (Actor::SetAnimationMoveSpeed: a creature measures every movement group against its forward group), then times the
+	/// actor's scale (Animation::Update: movementDelta *= GetScale()). So a creature walks at walk speed × scale and runs at
+	/// run speed × (fastforward travel ÷ forward travel) × scale; a half-size mud crab covers half the ground its stats say.
+	/// Walking unless a package says run (the layer runs beyond RunDistance).
+	/// </summary>
+	void ApplySpeeds()
+	{
+		if ( Creature is null || GetComponent<NavigationLayer>() is not { } navigation ) return;
+		var anims = _speeds ?? ActorLocomotion.Get( Renderer?.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer?.Model?.Name );
+		float walk = OblivionActors.Movement.CreatureWalk( Creature.Speed );
+		float run = OblivionActors.Movement.Run( walk, Creature.Combat );
+		float forwardTravel = anims?.GetValueOrDefault( "forward" ) ?? 0, fastTravel = anims?.GetValueOrDefault( "fastforward" ) ?? 0;
+		float runRatio = forwardTravel > 0 && fastTravel > 0 ? fastTravel / forwardTravel : 1;
+		float scale = Scale;
+		navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
+		navigation.RunSpeed = run * runRatio * scale * OblivionUnits.Scale;
+		navigation.RunDistance = float.MaxValue;
+		_speedsAppliedFor = anims;
 	}
 
 	async System.Threading.Tasks.Task WearModelOf( CreatureRecord creature )
@@ -239,6 +266,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	{
 		if ( !Renderer.IsValid() || PlayingAction ) return;
 		_speeds ??= ActorLocomotion.Get( Renderer.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer.Model?.Name );
+		if ( _speeds is not null && !ReferenceEquals( _speeds, _speedsAppliedFor ) ) ApplySpeeds(); // the model (and its travel) is known now
 		var agent = GetComponent<NavMeshAgent>();
 		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
 		_smoothedSpeed += (speed - _smoothedSpeed) * Math.Clamp( Time.Delta * 6, 0, 1 );
@@ -255,7 +283,8 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 			bool running = run > 0 && _smoothedSpeed > (walkSpeed + runSpeed) * 0.5f;
 			sequence = running ? "fastforward" : walk > 0 ? "forward" : "idle";
 			float animated = running ? run : walk;
-			if ( animated > 0 ) rate = Math.Clamp( _smoothedSpeed / animated, 0.5f, 3f );
+			// the game plays the group at the speed multiplier: travel covered ÷ the group's own travel at this scale
+			if ( animated > 0 ) rate = Math.Clamp( _smoothedSpeed / animated, 0.1f, 10f );
 		}
 		// fighting, the hand-to-hand versions of the movement groups where it has them
 		if ( CombatTarget.IsValid() && !Fleeing && FindSequence( sequence ) is { } combatSequence ) sequence = combatSequence;

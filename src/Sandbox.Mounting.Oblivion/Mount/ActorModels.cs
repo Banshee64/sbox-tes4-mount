@@ -469,7 +469,17 @@ static class ActorModels
 				foreach ( var capsule in body.Capsules ) output.AddCapsule( capsule );
 				foreach ( var sphere in body.Spheres ) output.AddSphere( sphere );
 				foreach ( var (half, at) in body.Boxes ) output.AddBox( half, at );
-				foreach ( var hull in body.Hulls ) output.AddHull( hull.AsSpan(), null, null );
+				foreach ( var hull in body.Hulls )
+				{
+					output.AddHull( hull.AsSpan(), null, null );
+					// A ragdoll body whose only shape is a hull (the sheep's head, the boar's calves) came out without mass in
+					// s&box: it ignored gravity and dragged the rest of the ragdoll along on its momentum. A box around the
+					// hull's points gives it a solid shape (and a sound mass) either way; the hull still collides as itself.
+					var min = hull[0]; var max = hull[0];
+					foreach ( var p in hull ) { min = Vector3.Min( min, p ); max = Vector3.Max( max, p ); }
+					var half = (max - min) * 0.5f;
+					if ( half.x > 0.01f && half.y > 0.01f && half.z > 0.01f ) output.AddBox( half, new Transform( (min + max) * 0.5f ) );
+				}
 			}
 			foreach ( var joint in actor.Joints )
 			{
