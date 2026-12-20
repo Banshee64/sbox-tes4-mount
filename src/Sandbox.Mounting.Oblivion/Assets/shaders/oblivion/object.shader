@@ -53,7 +53,9 @@ public struct OblivionObject : ISurface
 		float4 color = i.Sample( Color, i.Uv );
 		float4 tint = UseVertexColors ? i.Varyings.Color : float4( 1, 1, 1, i.Varyings.Color.a );
 		o.Albedo = color.rgb * tint.rgb;
-		o.Opacity = color.a * tint.a * MaterialAlpha;
+		// Opacity only where the part is cut out or blended. An opaque part keeps 1: its texture's alpha is the game's gloss
+		// map, and the colour target's alpha is read as coverage (the water's planar reflection drops pixels under 0.5).
+		o.Opacity = ( AlphaTest || Translucent ) ? color.a * tint.a * MaterialAlpha : 1;
 		o.AlphaTestReference = AlphaTestReference;
 
 		// A two-sided part seen from behind is lit as its back (the game's shaders flip the normal for back faces)
