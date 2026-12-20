@@ -354,12 +354,11 @@ static class ActorModels
 			var facing = (eyesAt - head.Position).WithZ( 0 );
 			if ( facing.Length > 0.01f )
 			{
-				var headFrame = new Transform( head.Position, head.Rotation );
+				// model space, like the bones (the builder stores attachments as bones)
 				var rotation = Rotation.LookAt( facing.Normal, Vector3.Up );
-				var eyes = headFrame.ToLocal( new Transform( eyesAt, rotation ) );
-				var mouth = headFrame.ToLocal( new Transform( mouthAt, rotation ) );
-				builder.AddAttachment( "eyes", eyes.Position, eyes.Rotation, head.Name );
-				builder.AddAttachment( "mouth", mouth.Position, mouth.Rotation, head.Name );
+				builder.AddAttachment( "eyes", eyesAt, rotation, head.Name );
+				builder.AddAttachment( "mouth", mouthAt, rotation, head.Name );
+				_faceLog = $"eyes {eyesAt} mouth {mouthAt} facing {facing.Normal}";
 			}
 		}
 		foreach ( var part in actor.Parts )
@@ -409,8 +408,15 @@ static class ActorModels
 			float r = Math.Max( Math.Max( -viewMin.x, viewMax.x ), Math.Max( -viewMin.y, viewMax.y ) );
 			builder.WithViewBounds( new BBox( new Vector3( -r, -r, viewMin.z ), new Vector3( r, r, viewMax.z ) ) );
 		}
-		return builder.Create();
+		var model = builder.Create();
+		if ( _faceLog is not null && _loggedFaces.Add( resourceName ) )
+			Log( $"{resourceName}: face attachments {_faceLog}; read back eyes {model.Attachments.GetTransform( "eyes" )?.Position}, mouth {model.Attachments.GetTransform( "mouth" )?.Position}" );
+		_faceLog = null;
+		return model;
 	}
+	[ThreadStatic] static string _faceLog;
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _loggedFacesSet = new();
+	static class _loggedFaces { public static bool Add( string s ) => _loggedFacesSet.TryAdd( s, 0 ); }
 
 	static Rotation ToRotation( System.Numerics.Quaternion q ) => new( q.X, q.Y, q.Z, q.W );
 
