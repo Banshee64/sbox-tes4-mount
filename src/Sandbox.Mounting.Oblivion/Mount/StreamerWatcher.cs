@@ -62,6 +62,7 @@ static class StreamerWatcher
 					continue;
 
 				StartIdles( scene );
+				AttachCreatureBrains( scene );
 
 				var world = FindWorldRoot( scene );
 				if ( world is null )
@@ -98,6 +99,20 @@ static class StreamerWatcher
 	static Scene _lastActive;
 
 	/// <summary>Oblivion creatures and characters spawned with no sequence playing loop their idle, as the game's actors do.</summary>
+	/// <summary>Whether a scene is an Oblivion world the terrain streamer runs (it builds the navmesh around loaded cells).</summary>
+	public static bool IsOblivionWorld( Scene scene ) => scene is not null && FindWorldRoot( scene ) is not null;
+
+	/// <summary>Gives each spawned Oblivion creature its brain: hidden and unsaved, as mount component types don't survive saving.</summary>
+	static void AttachCreatureBrains( Scene scene )
+	{
+		foreach ( var creature in scene.FindAllWithTag( OblivionCreatureNpc.Tag ) )
+		{
+			if ( !creature.IsValid() || creature.GetComponent<OblivionCreatureNpc>( true ) is not null ) continue;
+			try { AddHidden<OblivionCreatureNpc>( creature ); }
+			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: creature brain for '{creature.Name}': {e.Message}" ); }
+		}
+	}
+
 	static void StartIdles( Scene scene )
 	{
 		foreach ( var renderer in scene.GetAllComponents<SkinnedModelRenderer>() )

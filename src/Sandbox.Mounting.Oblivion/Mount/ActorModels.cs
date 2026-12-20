@@ -27,7 +27,9 @@ sealed class PreparedActor
 {
 	public sealed record Bone( string Name, string Parent, Vector3 Position, Rotation Rotation, Transform Local );
 	public sealed record Part( PreparedModel.Part Material, SkinnedVertex[] Vertices, List<(string Name, MorphDelta[] Deltas)> Morphs = null );
-	public sealed record Animation( string Name, float FrameRate, bool Looping, Transform[][] Frames );
+	/// <summary>A baked sequence; <paramref name="MoveSpeed"/> is how fast its accumulation root travels across the ground
+	/// (s&amp;box units a second), which the game matches its playback rate to.</summary>
+	public sealed record Animation( string Name, float FrameRate, bool Looping, Transform[][] Frames, float MoveSpeed = 0 );
 	/// <summary>A ragdoll body on a bone: its mass, and its Havok shapes in the bone's space (s&amp;box units).</summary>
 	public sealed record Body( string Bone, Transform Pose, float Mass, List<Capsule> Capsules, List<Sphere> Spheres, List<(Vector3 Half, Transform At)> Boxes, List<Vector3[]> Hulls );
 	/// <summary>A joint between bodies A (the child) and B, each frame in its bone's space: Z the twist or hinge axis, X the
@@ -287,7 +289,16 @@ static class ActorModels
 						frame[b] = new Transform( OblivionUnits.ToSbox( t ), new Rotation( q.X, q.Y, q.Z, q.W ), s );
 					}
 				}
-				return new PreparedActor.Animation( animationName, FrameRate, animation.CycleType == 0, baked );
+				// the root's horizontal travel over the sequence: the movement speed it was animated at
+				float moveSpeed = 0;
+				if ( animation.Duration > 0 && animation.Tracks.TryGetValue( AccumRoot, out var rootTrack ) )
+				{
+					var from = rootTrack.Sample( animation.Start ).Translation;
+					var to = rootTrack.Sample( animation.Start + animation.Duration ).Translation;
+					if ( from is { } a && to is { } b )
+						moveSpeed = new System.Numerics.Vector2( b.X - a.X, b.Y - a.Y ).Length() / animation.Duration * OblivionUnits.Scale;
+				}
+				return new PreparedActor.Animation( animationName, FrameRate, animation.CycleType == 0, baked, moveSpeed );
 			}
 			catch ( Exception e ) { Log( $"{name}: animation {path}: {e.Message}" ); return null; }
 		}
@@ -417,6 +428,7 @@ static class ActorModels
 			builder.WithViewBounds( new BBox( new Vector3( -r, -r, viewMin.z ), new Vector3( r, r, viewMax.z ) ) );
 		}
 		var model = builder.Create();
+		ActorLocomotion.Register( resourceName, actor.Animations.ToDictionary( a => a.Name, a => a.MoveSpeed, StringComparer.OrdinalIgnoreCase ) );
 		if ( _faceLog is not null && _loggedFaces.Add( resourceName ) )
 			Log( $"{resourceName}: face {_faceLog}; attachments read back: eyes {model.Attachments.GetTransform( "eyes" )?.Position.ToString() ?? "none"}, mouth {model.Attachments.GetTransform( "mouth" )?.Position.ToString() ?? "none"} ({model.Attachments.Count} in all)" );
 		_faceLog = null;

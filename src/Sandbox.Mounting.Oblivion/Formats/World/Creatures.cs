@@ -10,7 +10,11 @@ namespace Oblivion.Formats.World;
 /// NIFZ the body part files relative to the skeleton's folder, KFFZ extra animations under the folder's SpecialAnims\,
 /// BNAM the base scale.
 /// </summary>
-public sealed record CreatureRecord( uint FormId, string EditorId, string Name, string Skeleton, string[] Parts, string[] SpecialAnimations, float BaseScale )
+/// <param name="Combat">DATA's combat skill, which stands in for a creature's combat skills (Athletics among them).</param>
+/// <param name="Speed">DATA's Speed attribute.</param>
+/// <param name="Aggression">AIDT's aggression and confidence (0..100).</param>
+public sealed record CreatureRecord( uint FormId, string EditorId, string Name, string Skeleton, string[] Parts, string[] SpecialAnimations, float BaseScale,
+	int Combat = 50, int Health = 0, int AttackDamage = 0, int Speed = 50, int Aggression = 0, int Confidence = 50 )
 {
 	/// <summary>The skeleton's folder (archive path, lower case, ending in a backslash).</summary>
 	public string Folder => Skeleton[..(Skeleton.LastIndexOf( '\\' ) + 1)];
@@ -19,7 +23,8 @@ public sealed record CreatureRecord( uint FormId, string EditorId, string Name, 
 public static class Creatures
 {
 	static readonly uint CREA = FourCC.Of( "CREA" ), MODL = FourCC.Of( "MODL" ), NIFZ = FourCC.Of( "NIFZ" ), KFFZ = FourCC.Of( "KFFZ" ),
-		BNAM = FourCC.Of( "BNAM" ), FULL = FourCC.Of( "FULL" );
+		BNAM = FourCC.Of( "BNAM" ), FULL = FourCC.Of( "FULL" ),
+		DATA = FourCC.Of( "DATA" ), AIDT = FourCC.Of( "AIDT" );
 
 	public static Dictionary<uint, CreatureRecord> Read( PluginFile plugin )
 	{
@@ -39,7 +44,13 @@ public static class Creatures
 			var parts = List( record.Find( NIFZ ) ).Select( p => folder + p ).ToArray();
 			var special = List( record.Find( KFFZ ) ).Select( p => folder + "specialanims\\" + p ).ToArray();
 			var scale = record.Find( BNAM ) is { Data.Length: >= 4 } b ? b.AsSingle() : 1f;
-			result[record.FormId] = new CreatureRecord( record.FormId, record.EditorId, record.Find( FULL )?.AsString(), skeleton, parts, special, scale <= 0 ? 1 : scale );
+			// DATA: type, combat, magic, stealth, soul, unused, health (u16), unused (u16), attack damage (u16), then the eight
+			// attributes (strength, intelligence, willpower, agility, speed, endurance, personality, luck); AIDT: aggression, confidence, …
+			var data = record.Find( DATA ) is { Data.Length: >= 20 } d ? d.Span.ToArray() : null;
+			var ai = record.Find( AIDT ) is { Data.Length: >= 2 } a ? a.Span.ToArray() : null;
+			result[record.FormId] = new CreatureRecord( record.FormId, record.EditorId, record.Find( FULL )?.AsString(), skeleton, parts, special, scale <= 0 ? 1 : scale,
+				data?[1] ?? 50, data is null ? 0 : BitConverter.ToUInt16( data, 6 ), data is null ? 0 : BitConverter.ToUInt16( data, 10 ), data?[16] ?? 50,
+				ai?[0] ?? 0, ai?[1] ?? 50 );
 		}
 		return result;
 	}

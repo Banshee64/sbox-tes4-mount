@@ -48,17 +48,18 @@ static class ModelResources
 		}
 		// Creatures and characters three ways: a ragdoll model for the spawn list (posing), the animated model (hidden from
 		// the spawn list), and an NPC menu prefab standing in its idle
-		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader)>();
+		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader, CreatureRecord Creature)>();
+		var movement = new ActorMovement( GameSettings.ReadFloats( mount.Master ) );
 		var characters = Characters.Read( mount.Master );
 		foreach ( var npc in characters.Npcs.Values )
 			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
-				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated )) );
+				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null) );
 		foreach ( var creature in Creatures.Read( mount.Master ).Values )
 			if ( !string.IsNullOrEmpty( creature.EditorId ) && creature.Parts.Length > 0 && mount.Archives.TryGet( creature.Skeleton, out _ ) )
-				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated )) );
+				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated ), creature) );
 
 		var shared = actors.Where( a => MenuActors.Contains( a.EditorId ) ).GroupBy( a => Slug( a.Name ) ).Where( g => g.Count() > 1 ).Select( g => g.Key ).ToHashSet();
-		foreach ( var (kind, editorId, name, loader) in actors )
+		foreach ( var (kind, editorId, name, loader, creature) in actors )
 		{
 			var id = editorId.ToLowerInvariant();
 			context.Add( ResourceType.Model, $"{kind}/{id}", loader( false ) );
@@ -72,7 +73,7 @@ static class ModelResources
 			var slug = Slug( name );
 			var title = string.IsNullOrWhiteSpace( name ) ? editorId : shared.Contains( slug ) ? $"{name} ({editorId})" : name;
 			var file = string.IsNullOrEmpty( slug ) ? id : shared.Contains( slug ) ? $"{slug}_{id}" : slug;
-			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated );
+			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated, creature, movement );
 			prefab.Tags.Add( "npc" );
 			context.Add( ResourceType.PrefabFile, $"entities/npcs/{file}.prefab", prefab );
 		}
@@ -83,6 +84,7 @@ static class ModelResources
 	static readonly HashSet<string> MenuActors = new( StringComparer.OrdinalIgnoreCase )
 	{
 		"ImperialLegionSoldier", "ImperialLegionForester", "BanditHighwayman01", "ArenaFan1", "CreatureRat", "CreatureWolfTimber", "Martin", "UrielSeptim",
+		"CreatureMudCrab", "CreatureZombie1",
 	};
 
 	/// <summary>A name as a file name the NPC menu turns back into its title: lower case words joined by underscores.</summary>
@@ -470,7 +472,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 /// A creature or character for the NPC menu: its animated model standing in its idle, with an upright capsule around it
 /// that the physgun can carry (it stays upright), as the Postal 2 mount builds its pawn prefabs.
 /// </summary>
-sealed class ActorPrefab( string title, string model, ActorModelLoader loader ) : ResourceLoader<OblivionMount>
+sealed class ActorPrefab( string title, string model, ActorModelLoader loader, CreatureRecord creature = null, ActorMovement movement = null ) : ResourceLoader<OblivionMount>
 {
 	// The model comes from its loader directly, not Model.Load: the sandbox loads prefabs synchronously on the main thread,
 	// and a synchronous model load through the resource system could wait on the main thread itself
@@ -510,6 +512,27 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader ) 
 			capsule.End = Vector3.Up * Math.Max( height - radius, radius );
 			var body = root.AddComponent<Rigidbody>();
 			body.Locking = new PhysicsLock { Pitch = true, Roll = true };
+
+			if ( creature is not null && movement is not null )
+			{
+				// walks on the navmesh at the game's speeds: the agent moves the object, the body only follows (as the
+				// sandbox's own NPCs); the brain (OblivionCreatureNpc) is attached at runtime by the watcher
+				root.Tags.Add( OblivionCreatureNpc.Tag );
+				body.MotionEnabled = false;
+				float walk = movement.CreatureWalk( creature.Speed ) * OblivionUnits.Scale;
+				float run = movement.Run( movement.CreatureWalk( creature.Speed ), creature.Combat ) * OblivionUnits.Scale;
+				var agent = root.AddComponent<NavMeshAgent>();
+				agent.Radius = radius;
+				agent.Height = height;
+				agent.MaxSpeed = run;
+				agent.Acceleration = Math.Max( run * 2, 100 );
+				agent.UpdatePosition = true;
+				agent.UpdateRotation = false;
+				var navigation = root.AddComponent<Sandbox.Npcs.Layers.NavigationLayer>();
+				navigation.WalkSpeed = walk;
+				navigation.RunSpeed = run;
+				navigation.TurnSpeed = 4;
+			}
 		}
 		return builder.Create();
 	}

@@ -22,6 +22,8 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 
 	/// <summary>Extra cells kept before unloading, so walking along a cell edge doesn't thrash.</summary>
 	[Property, Range( 0, 4 )] public int UnloadMargin { get; set; } = 1;
+	/// <summary>Cells around each focus point whose navmesh is built, once their terrain and objects are in.</summary>
+	[Property, Range( 0, 4 )] public int NavRadius { get; set; } = 2;
 
 	/// <summary>Cells turned into GameObjects per frame.</summary>
 	[Property, Range( 1, 16 )] public int SpawnsPerFrame { get; set; } = 2;
@@ -42,6 +44,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		public System.Threading.Tasks.Task<PreparedObjects> Objects;
 		public int Placed;
 		public bool ObjectsDone;
+		public bool Navigable;
 	}
 
 	int _objectsPlaced;
@@ -94,6 +97,56 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 					skies++;
 				}
 		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: terrain streamer started, adopted {_slots.Count} prebuilt cells, restored {water} water materials and {skies} sky" );
+		SetUpNavMesh();
+	}
+
+	/// <summary>
+	/// The world's navmesh, for every NPC (Oblivion's creatures and the sandbox's own): built in tiles around loaded cells
+	/// and unloaded with them, never for the whole world. Sized for the largest of the usual walkers (wolves, people,
+	/// zombies); smaller creatures fit wherever they fit.
+	/// </summary>
+	void SetUpNavMesh()
+	{
+		var nav = Scene.NavMesh;
+		nav.DeferGeneration = true;
+		nav.CustomBounds = true;
+		var world = _cells ??= OblivionMount.Current?.GetWorldCells( WorldFormId );
+		if ( world is not null )
+		{
+			var min = OblivionUnits.CellOrigin( world.MinX, world.MinY );
+			var max = OblivionUnits.CellOrigin( world.MaxX + 1, world.MaxY + 1 );
+			nav.Bounds = new BBox( min.WithZ( -40000 ), max.WithZ( 80000 ) );
+		}
+		nav.AgentHeight = 64;
+		nav.AgentRadius = 16;
+		nav.AgentStepSize = 18;
+		nav.AgentMaxSlope = 45;
+		nav.IncludeStaticBodies = true;
+		nav.IsEnabled = true;
+	}
+
+	static BBox CellBounds( (int X, int Y) key )
+	{
+		var origin = OblivionUnits.CellOrigin( key.X, key.Y );
+		float size = CellEntry.Size * OblivionUnits.Scale;
+		return new BBox( origin.WithZ( -40000 ), (origin + new Vector3( size, size, 0 )).WithZ( 80000 ) );
+	}
+
+	int _navTiles;
+
+	/// <summary>Builds the navmesh of cells near the focus whose terrain and objects are placed.</summary>
+	void UpdateNavMesh()
+	{
+		var nav = Scene.NavMesh;
+		if ( !nav.IsEnabled ) return;
+		foreach ( var key in WantedCells( NavRadius ).OrderBy( Distance ) )
+		{
+			if ( !_slots.TryGetValue( key, out var slot ) || slot.Navigable || !slot.Object.IsValid() || !slot.ObjectsDone ) continue;
+			slot.Navigable = true;
+			nav.RequestTilesGeneration( CellBounds( key ) );
+			if ( _navTiles++ == 0 )
+				Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: building the navmesh around cell {key.X},{key.Y} (cells within {NavRadius} of each focus point)" );
+		}
 	}
 
 	protected override void OnUpdate()
@@ -119,6 +172,8 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		// Unload what is out of range (pending decodes are simply dropped when they finish).
 		foreach ( var key in _slots.Keys.Where( k => !keep.Contains( k ) ).ToList() )
 		{
+			if ( _slots[key].Navigable && Scene.NavMesh.IsEnabled )
+				Scene.NavMesh.UnloadTiles( CellBounds( key ) );
 			_slots[key].Object?.Destroy();
 			_slots.Remove( key );
 		}
@@ -155,6 +210,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		if ( LoadObjects )
 		{
 			UpdateObjects( mount, wanted );
+			UpdateNavMesh();
 			UpdateDistantObjects( mount );
 		}
 		UpdateDistantLand( mount );

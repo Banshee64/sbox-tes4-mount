@@ -81,3 +81,26 @@ public class FaceGenTests( ITestOutputHelper output )
 			Assert.Contains( expected, names );
 	}
 }
+
+public class CreatureMovementTests( Xunit.Abstractions.ITestOutputHelper output )
+{
+	/// <summary>The game's walk and run speeds for the phase 1 creatures, from their Speed and combat skill and the plugin's
+	/// settings: walk = 5 + 2.95 × Speed, run = walk × (3 + combat / 100).</summary>
+	[SkippableFact]
+	public void CreatureSpeedsFollowTheGameFormula()
+	{
+		OblivionData.Require();
+		var movement = new ActorMovement( GameSettings.ReadFloats( OblivionData.Master ) );
+		var creatures = Creatures.Read( OblivionData.Master ).Values.ToDictionary( c => c.EditorId );
+		foreach ( var (id, speed, combat) in new[] { ("CreatureRat", 9, 20), ("CreatureWolfTimber", 22, 50), ("CreatureMudCrab", 30, 25), ("CreatureZombie1", 12, 40) } )
+		{
+			var c = creatures[id];
+			Assert.Equal( speed, c.Speed );
+			Assert.Equal( combat, c.Combat );
+			float walk = movement.CreatureWalk( c.Speed ), run = movement.Run( walk, c.Combat );
+			output.WriteLine( $"{id}: walk {walk:F1}, run {run:F1} game units/s; aggression {c.Aggression}, confidence {c.Confidence}, health {c.Health}, attack {c.AttackDamage}" );
+			Assert.Equal( 5 + 2.95f * speed, walk, 0.01f );
+			Assert.Equal( walk * (3 + combat / 100f), run, 0.01f );
+		}
+	}
+}
