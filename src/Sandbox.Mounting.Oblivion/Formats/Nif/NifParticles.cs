@@ -60,6 +60,7 @@ public sealed class NifParticleSimulation
 		var file = scene.File;
 		var data = file.Get<NifPSysData>( system.DataRef );
 		MaxParticles = Math.Max( 1, data?.MaxParticles ?? 0 );
+		MeshParticles = data?.ParticleMeshes >= 0;
 		HasColors = data?.HasColors ?? false;
 		HasRotations = data?.HasRotationAngles ?? false;
 		// modifiers in their run order (a stable sort by order, as NiParticleSystem::AddModifier inserts them)
@@ -81,7 +82,11 @@ public sealed class NifParticleSimulation
 	}
 
 	/// <summary>Whether this system runs at all (Gamebryo only updates a system through its NiPSysUpdateCtlr).</summary>
-	public bool Runs => _update is not null;
+	/// <remarks>Mesh-particle systems (NiMeshPSysData, e.g. the rain) aren't simulated: their particles are meshes, not sprites.</remarks>
+	public bool Runs => _update is not null && !MeshParticles;
+
+	/// <summary>Whether the system emits meshes (NiMeshPSysData) rather than sprites.</summary>
+	public bool MeshParticles { get; }
 
 	/// <summary>The simulation frame in the model's root space: a world-space system's is unrotated with its node's scale.</summary>
 	public NifXform Frame( IReadOnlyDictionary<int, NifXform> worlds )
