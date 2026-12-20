@@ -57,6 +57,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 	DistantLand _distantLand;
 	DistantObjects _distantObjects;
 	DistantTrees _distantTrees;
+	WorldSounds _sounds;
 	bool _loggedDistantLand;
 	(int X, int Y)? _lastCentre;
 	bool _warnedNoFocus;
@@ -181,6 +182,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 			if ( _slots[key].Navigable && Scene.NavMesh.IsEnabled )
 				Scene.NavMesh.UnloadTiles( CellBounds( key ) );
 			PathGridStore.Unload( key );
+			_sounds?.DetachCell( key );
 			_slots[key].Object?.Destroy();
 			_slots.Remove( key );
 		}
@@ -222,6 +224,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		}
 		UpdateDistantLand( mount );
 		UpdateUnderwater( mount );
+		UpdateSounds( mount );
 		mount.UpdateWaves( RealTime.Now );
 		Comparison.Update( Scene, !_slots.Values.Any( s => s.Task is not null ) && wanted.All( k => !_cells.TryGet( k.X, k.Y, out _ ) || _slots.TryGetValue( k, out var s ) && s.Object.IsValid() ) );
 	}
@@ -271,6 +274,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 			}
 			if ( slot.Placed >= items.Count )
 			{
+				_sounds?.AttachCell( key, slot.Objects.Result.Sounds );
 				slot.Objects = null;
 				slot.ObjectsDone = true;
 			}
@@ -281,6 +285,14 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 			_loggedObjects = true;
 			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: {_objectsPlaced} objects placed in {_slots.Values.Count( s => s.ObjectsDone )} cells in {_objectsStarted.Relative:0.0} s ({CellObjects.ModelCount} models, {CellObjects.MaterialCount} materials)" );
 		}
+	}
+
+	/// <summary>Region, weather and placed sounds around the first focus point, heard at the camera.</summary>
+	void UpdateSounds( OblivionMount mount )
+	{
+		_sounds ??= new WorldSounds( mount, WorldFormId, _cells );
+		var listener = Scene.Camera is { } camera && camera.IsValid() ? camera.WorldPosition : _focus[0];
+		_sounds.Update( _focus[0], listener, Time.Delta );
 	}
 
 	readonly List<(WaterBody Body, uint Type)> _water = new();
@@ -375,6 +387,8 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 	protected override void OnDestroy()
 	{
 		PathGridStore.Clear();
+		_sounds?.Destroy();
+		_sounds = null;
 		_distantObjects?.Destroy();
 		_distantTrees?.Destroy();
 		foreach ( var slot in _slots.Values )

@@ -18,7 +18,8 @@ public sealed record CellEntry(
 	long TemporaryGroupOffset,
 	long PersistentGroupOffset,
 	long VisibleDistantGroupOffset,
-	uint WaterTypeFormId = 0 )   // XCWT: the cell's own water type, else the worldspace's
+	uint WaterTypeFormId = 0,   // XCWT: the cell's own water type, else the worldspace's
+	uint[] Regions = null )     // XCLR: the regions over the cell (its TESRegionList)
 {
 	public const float Size = 4096f;
 
@@ -41,6 +42,7 @@ public sealed record CellEntry(
 /// </summary>
 public sealed class WorldCells
 {
+	static readonly uint XCLR = FourCC.Of( "XCLR" );
 	readonly Dictionary<(int X, int Y), CellEntry> _cells = new();
 
 	WorldCells( WorldSpace world ) => World = world;
@@ -121,6 +123,7 @@ public sealed class WorldCells
 		uint flags = 0;
 		float? water = null;
 		uint waterType = 0;
+		uint[] regions = null;
 		(int X, int Y)? grid = null;
 
 		foreach ( var sub in record.Subrecords )
@@ -130,6 +133,11 @@ public sealed class WorldCells
 			else if ( sub.Type == FourCC.XCLC && sub.Data.Length >= 8 ) grid = (sub.AsInt32(), sub.AsInt32( 4 ));
 			else if ( sub.Type == FourCC.XCLW && sub.Data.Length >= 4 ) water = sub.AsSingle();
 			else if ( sub.Type == FourCC.XCWT && sub.Data.Length >= 4 ) waterType = sub.AsUInt32();
+			else if ( sub.Type == XCLR && sub.Data.Length >= 4 )
+			{
+				regions = new uint[sub.Data.Length / 4];
+				for ( int i = 0; i < regions.Length; i++ ) regions[i] = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian( sub.Span[(i * 4)..] );
+			}
 		}
 
 		long land = -1, temporary = -1, persistent = -1, distant = -1;
@@ -160,11 +168,11 @@ public sealed class WorldCells
 		// The CELL directly under the World Children group is the world's persistent cell, whatever its grid says.
 		if ( worldLevel || grid is not { } xy )
 		{
-			PersistentCell ??= new CellEntry( 0, 0, record.FormId, editorId, flags, water, record.Offset, land, temporary, persistent, distant, waterType );
+			PersistentCell ??= new CellEntry( 0, 0, record.FormId, editorId, flags, water, record.Offset, land, temporary, persistent, distant, waterType, regions );
 			return;
 		}
 
-		var cell = new CellEntry( xy.X, xy.Y, record.FormId, editorId, flags, water, record.Offset, land, temporary, persistent, distant, waterType );
+		var cell = new CellEntry( xy.X, xy.Y, record.FormId, editorId, flags, water, record.Offset, land, temporary, persistent, distant, waterType, regions );
 		_cells[(xy.X, xy.Y)] = cell;
 		MinX = Math.Min( MinX, xy.X );
 		MinY = Math.Min( MinY, xy.Y );

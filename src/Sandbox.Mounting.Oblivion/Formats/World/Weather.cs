@@ -21,6 +21,12 @@ public enum WeatherColorType
 /// <summary>The times of day each weather colour is given for, in the order NAM0 stores them.</summary>
 public enum WeatherTime { Sunrise, Day, Sunset, Night }
 
+/// <summary>TESWeather's sound types (SNAM's second value).</summary>
+public enum WeatherSoundType { Default, Precipitation, Wind, Thunder }
+
+/// <summary>One SNAM of a weather: a sound and what it's for.</summary>
+public readonly record struct WeatherSound( uint Sound, WeatherSoundType Type );
+
 /// <summary>A WTHR record: a weather's colours by time of day, fog, cloud layers and HDR settings.</summary>
 public sealed record Weather( uint FormId, string EditorId )
 {
@@ -56,8 +62,18 @@ public sealed record Weather( uint FormId, string EditorId )
 	public byte TransDelta { get; init; }
 	public byte SunGlare { get; init; }
 	public byte SunDamage { get; init; }
+	/// <summary>DATA 6-9: where in the transition (÷255) rain fades in and out, and thunder fades in and out.</summary>
+	public byte PrecipitationBegin { get; init; }
+	public byte PrecipitationEnd { get; init; }
+	public byte ThunderBegin { get; init; }
+	public byte ThunderEnd { get; init; }
+	/// <summary>DATA 10: thunder frequency (Sky::UpdateSound rolls Random() % (frequency × thunder sounds) == 0).</summary>
+	public byte ThunderFrequency { get; init; }
 	/// <summary>0x01 pleasant, 0x02 cloudy, 0x04 rainy, 0x08 snow.</summary>
 	public byte Classification { get; init; }
+
+	/// <summary>SNAM, in file order.</summary>
+	public WeatherSound[] Sounds { get; init; } = [];
 
 	public WeatherColor Color( WeatherColorType type, WeatherTime time ) => Colors[(int)type * Times + (int)time];
 
@@ -67,6 +83,7 @@ public sealed record Weather( uint FormId, string EditorId )
 	public static Weather Read( PluginRecord record )
 	{
 		var weather = new Weather( record.FormId, record.EditorId );
+		var sounds = new List<WeatherSound>();
 		foreach ( var sub in record.Subrecords )
 		{
 			var span = sub.Data.Span;
@@ -93,11 +110,16 @@ public sealed record Weather( uint FormId, string EditorId )
 				weather = weather with
 				{
 					WindSpeed = span[0], CloudSpeedLower = span[1], CloudSpeedUpper = span[2], TransDelta = span[3],
-					SunGlare = span[4], SunDamage = span[5], Classification = span[11],
+					SunGlare = span[4], SunDamage = span[5], PrecipitationBegin = span[6], PrecipitationEnd = span[7],
+					ThunderBegin = span[8], ThunderEnd = span[9], ThunderFrequency = span[10], Classification = span[11],
 				};
+			else if ( sub.Type == SNAM && span.Length >= 8 )
+				sounds.Add( new WeatherSound( BinaryPrimitives.ReadUInt32LittleEndian( span ), (WeatherSoundType)BinaryPrimitives.ReadUInt32LittleEndian( span[4..] ) ) );
 		}
-		return weather;
+		return weather with { Sounds = sounds.ToArray() };
 	}
+
+	static readonly uint SNAM = FourCC.Of( "SNAM" );
 
 	static float F( ReadOnlySpan<byte> span, int offset ) => BinaryPrimitives.ReadSingleLittleEndian( span[offset..] );
 

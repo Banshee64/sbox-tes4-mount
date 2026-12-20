@@ -11,8 +11,31 @@ namespace Oblivion.Formats.World;
 /// SNDD/SNDX data as TESSound keeps it: minimum and maximum attenuation distance (×5 and ×100 game units, as
 /// AudioManager::SpawnSoundReference sets them), pitch (frequency 1 + pitch ÷ 200), flags, static attenuation.
 /// </summary>
-public sealed record SoundRecord( uint FormId, string EditorId, string File, int Min, int Max, int Pitch, uint Flags, int StaticAttenuation )
+public sealed record SoundRecord( uint FormId, string EditorId, string File, int Min, int Max, int Pitch, uint Flags, int StaticAttenuation,
+	byte StartTime = 0, byte EndTime = 0 )
 {
+	/// <summary>
+	/// The hours it may play between (SNDX bytes 11 and 10, ×24/256): TESGameSound's begin time is TESSound::GetEndTime
+	/// (the high byte) and its end time GetStartTime (the low byte), as AudioManager::SpawnSoundReference sets them.
+	/// </summary>
+	public float BeginHour => EndTime * 0.09375f;
+	public float EndHour => StartTime * 0.09375f;
+
+	/// <summary>
+	/// TESGameSound::CanPlayNow's hours test: a window under one step (0.09375 h) long is always open; otherwise begin ≤ end
+	/// plays from begin to end, and begin &gt; end wraps past midnight.
+	/// </summary>
+	public bool PlaysAt( float hour )
+	{
+		float begin = BeginHour, end = EndHour;
+		if ( MathF.Abs( end - begin ) < 0.09375f ) return true;
+		if ( begin < end ) return !(begin > hour || end < hour);
+		return !(begin > hour && end < hour);
+	}
+
+	/// <summary>The static attenuation (hundredths of a decibel) as a gain: 10^(−attenuation ÷ 2000), as TESGameSound::SetVolumeF takes it off.</summary>
+	public float StaticGain => MathF.Pow( 10f, -StaticAttenuation / 2000f );
+
 	/// <summary>Flag 0x10: loops. Flag 0x40: 2D (no position, no distance).</summary>
 	public bool Loops => (Flags & 0x10) != 0;
 	public bool Is2D => (Flags & 0x40) != 0;
@@ -25,6 +48,40 @@ public sealed record SoundRecord( uint FormId, string EditorId, string File, int
 	/// <summary>The archive path of the file or folder.</summary>
 	public string ArchivePath => ("sound\\" + File.Replace( '/', '\\' ).TrimStart( '\\' )).ToLowerInvariant();
 	public bool IsFolder => File.EndsWith( '\\' ) || File.EndsWith( '/' );
+}
+
+/// <summary>What kind of placed object a sound source is, by its base record.</summary>
+public enum SoundSourceKind { Sound, Activator, Light, Door }
+
+/// <summary>
+/// A base object whose references carry a sound (TES::AttachModel): a SOUN placed itself, an activator's looping sound
+/// (ACTI SNAM), a light's sound (LIGH SNAM), a door's loop sound (DOOR BNAM; its SNAM/ANAM open and close sounds aren't
+/// attached).
+/// </summary>
+public readonly record struct SoundSource( uint BaseFormId, SoundSourceKind Kind, uint Sound );
+
+/// <summary>The base objects that attach a sound to their references.</summary>
+public static class SoundSources
+{
+	static readonly uint SNAM = FourCC.Of( "SNAM" ), BNAM = FourCC.Of( "BNAM" );
+
+	public static Dictionary<uint, SoundSource> Read( PluginFile plugin )
+	{
+		var result = new Dictionary<uint, SoundSource>();
+		foreach ( var (type, kind, sub) in new[] { ("SOUN", SoundSourceKind.Sound, 0u), ("ACTI", SoundSourceKind.Activator, SNAM), ("LIGH", SoundSourceKind.Light, SNAM), ("DOOR", SoundSourceKind.Door, BNAM) } )
+		{
+			if ( plugin.FindTopGroup( FourCC.Of( type ) ) is not { } group ) continue;
+			foreach ( var entry in plugin.Children( group ) )
+			{
+				if ( entry.IsGroup || entry.Record.IsDeleted ) continue;
+				if ( kind == SoundSourceKind.Sound ) { result[entry.Record.FormId] = new SoundSource( entry.Record.FormId, kind, entry.Record.FormId ); continue; }
+				var record = plugin.ReadRecord( entry.Offset );
+				if ( record.Find( sub ) is { Data.Length: >= 4 } s && s.AsUInt32() is var id and not 0 )
+					result[record.FormId] = new SoundSource( record.FormId, kind, id );
+			}
+		}
+		return result;
+	}
 }
 
 /// <summary>The creature sound types (CREATURE_SOUND_TYPE), the CSDT values, in the game's order.</summary>
@@ -50,7 +107,7 @@ public static class Sounds
 			if ( string.IsNullOrWhiteSpace( file ) ) continue;
 			var data = (record.Find( SNDX ) ?? record.Find( SNDD )) is { Data.Length: >= 8 } d ? d.Span.ToArray() : new byte[12];
 			result[record.FormId] = new SoundRecord( record.FormId, record.EditorId, file, data[0], data[1], (sbyte)data[2], BitConverter.ToUInt32( data, 4 ),
-				data.Length >= 10 ? BitConverter.ToUInt16( data, 8 ) : 0 );
+				data.Length >= 10 ? BitConverter.ToUInt16( data, 8 ) : 0, data.Length >= 12 ? data[10] : (byte)0, data.Length >= 12 ? data[11] : (byte)0 );
 		}
 		return result;
 	}

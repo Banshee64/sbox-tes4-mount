@@ -21,7 +21,18 @@ static class OblivionSounds
 	/// <summary>Plays a sound record at an object (null: nothing to play). <paramref name="frequency"/> 0 keeps the record's.</summary>
 	public static SoundHandle Play( SoundRecord sound, GameObject at, float volume = 1, float frequency = 0 )
 	{
-		if ( sound is null || !at.IsValid() || OblivionMount.Current?.Archives is not { } archives ) return default;
+		if ( !at.IsValid() ) return default;
+		return Start( sound, at.WorldPosition, at, volume, frequency, loop: false, flat: sound?.Is2D ?? false );
+	}
+
+	/// <summary>
+	/// Starts a sound record at a point (game sounds placed in the world: a reference's sound, a region sound around the
+	/// listener). <paramref name="loop"/> loops the file (one file picked from a folder, as the game picks once per sound);
+	/// <paramref name="flat"/> plays it without position (2D), as the record's 2D flag or the game's sound type ask.
+	/// </summary>
+	public static SoundHandle Start( SoundRecord sound, Vector3 position, GameObject parent, float volume, float frequency, bool loop, bool flat )
+	{
+		if ( sound is null || OblivionMount.Current?.Archives is not { } archives ) return default;
 		var path = sound.ArchivePath;
 		if ( sound.IsFolder )
 		{
@@ -31,17 +42,17 @@ static class OblivionSounds
 			if ( files.Length == 0 ) return default;
 			path = files[_random.Next( files.Length )];
 		}
-		var file = Load( path );
+		var file = Load( path, loop );
 		if ( file is null ) return default;
 
 		var handle = Sound.PlayFile( file, volume, frequency > 0 ? frequency : sound.Frequency, 0, 0 );
 		if ( !handle.IsValid() ) return handle;
-		if ( sound.Is2D )
+		if ( flat )
 			handle.ListenLocal = true;
 		else
 		{
-			handle.Position = at.WorldPosition;
-			handle.Parent = at;
+			handle.Position = position;
+			if ( parent.IsValid() ) handle.Parent = parent;
 			handle.FalloffMode = SoundFalloffMode.Physical;
 			handle.MinDistance = sound.MinDistance * OblivionUnits.Scale;
 			handle.Distance = Math.Max( sound.MaxDistance, sound.MinDistance + 1 ) * OblivionUnits.Scale;
@@ -50,26 +61,27 @@ static class OblivionSounds
 	}
 
 	/// <summary>A .wav from the archives as a sound file, made once (PCM by its format chunk, anything else as a .wav).</summary>
-	static SoundFile Load( string path )
+	static SoundFile Load( string path, bool loop = false )
 	{
-		if ( _files.TryGetValue( path, out var cached ) ) return cached;
+		var key = loop ? path + "#loop" : path;
+		if ( _files.TryGetValue( key, out var cached ) ) return cached;
 		SoundFile file = null;
 		try
 		{
 			var data = OblivionMount.Current.Archives.Read( path );
 			if ( data is not null )
 			{
-				var name = "mount://oblivion/" + path.Replace( '\\', '/' );
+				var name = "mount://oblivion/" + path.Replace( '\\', '/' ) + (loop ? "#loop" : "");
 				file = Wav.TryPcm( data, out var pcm, out int channels, out int rate, out int bits )
-					? SoundFile.FromPcm( name, pcm, new SoundFile.PcmOptions { Channels = channels, Rate = (uint)rate, Bits = bits } )
-					: SoundFile.FromWav( name, data, new SoundFile.LoadOptions() );
+					? SoundFile.FromPcm( name, pcm, new SoundFile.PcmOptions { Channels = channels, Rate = (uint)rate, Bits = bits, Loop = loop } )
+					: SoundFile.FromWav( name, data, new SoundFile.LoadOptions { Loop = loop } );
 			}
 		}
 		catch ( Exception e )
 		{
 			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: couldn't load sound {path}: {e.Message}" );
 		}
-		_files[path] = file;
+		_files[key] = file;
 		return file;
 	}
 }

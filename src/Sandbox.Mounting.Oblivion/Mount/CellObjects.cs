@@ -89,6 +89,8 @@ sealed class PreparedModel
 sealed class PreparedObjects
 {
 	public List<(PlacedReference Reference, BaseObject Base, PreparedModel Model)> Items = new();
+	/// <summary>The references that carry a sound (SOUN markers, ACTI/LIGH/DOOR with their sound), for <see cref="WorldSounds"/>.</summary>
+	public List<(PlacedReference Reference, SoundSource Source, SoundRecord Sound)> Sounds = new();
 }
 
 /// <summary>
@@ -105,6 +107,7 @@ static class CellObjects
 	static readonly Dictionary<string, Model> _models = new( StringComparer.Ordinal );
 	static readonly Dictionary<string, Material> _materials = new( StringComparer.Ordinal );
 	static BaseObjects _baseObjects;
+	static Dictionary<uint, SoundSource> _soundSources;
 	static Dictionary<uint, TreeRecord> _trees;
 	static readonly Dictionary<uint, PersistentReferences> _persistent = new();
 	static readonly object _indexLock = new();
@@ -122,6 +125,7 @@ static class CellObjects
 		lock ( _indexLock )
 		{
 			_baseObjects = null;
+			_soundSources = null;
 			_trees = null;
 			_persistent.Clear();
 		}
@@ -148,9 +152,15 @@ static class CellObjects
 		references.AddRange( CellReferences.Read( mount.Master, cell.VisibleDistantGroupOffset ) );
 		references.AddRange( persistent.In( cell.X, cell.Y ) );
 
+		Dictionary<uint, SoundSource> soundSources;
+		lock ( _indexLock ) soundSources = _soundSources ??= SoundSources.Read( mount.Master );
+
 		var result = new PreparedObjects();
 		foreach ( var reference in references )
 		{
+			if ( soundSources.TryGetValue( reference.BaseFormId, out var source ) && persistent.StartsEnabled( reference )
+				&& OblivionActors.Sounds.TryGetValue( source.Sound, out var sound ) )
+				result.Sounds.Add( (reference, source, sound) );
 			if ( !bases.TryGet( reference.BaseFormId, out var baseObject ) || baseObject.IsMarker )
 				continue; // markers are editor-only
 			if ( !persistent.StartsEnabled( reference ) )
