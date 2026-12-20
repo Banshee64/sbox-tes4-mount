@@ -327,7 +327,7 @@ public sealed class NifFile
 				r.Skip( 1 + 1 ); // deactivator, solver deactivation
 				block.Quality = r.U8();
 				r.Skip( 12 ); // unknown
-				r.Refs(); // constraints
+				block.Constraints = r.Refs();
 				r.U32(); // body flags
 				return block;
 			}
@@ -712,16 +712,29 @@ public sealed class NifFile
 			}
 
 			case "bhkPrismaticConstraint": r.Skip( 16 + 140 ); return Skipped( type );
-			case "bhkLimitedHingeConstraint": r.Skip( 16 + 124 ); return Skipped( type );
-			case "bhkRagdollConstraint": r.Skip( 16 + 120 ); return Skipped( type );
+			case "bhkLimitedHingeConstraint":
+			case "bhkRagdollConstraint":
+			{
+				var block = new NifConstraint { Type = type };
+				ReadConstraintInfo( r, block );
+				ReadConstraint( r, block, type == "bhkLimitedHingeConstraint" );
+				return block;
+			}
 			case "bhkHingeConstraint": r.Skip( 16 + 80 ); return Skipped( type );
 			case "bhkBallAndSocketConstraint": r.Skip( 16 + 32 ); return Skipped( type );
 			case "bhkStiffSpringConstraint": r.Skip( 16 + 36 ); return Skipped( type );
 			case "bhkMalleableConstraint":
 			{
-				r.Skip( 16 ); // the constraint's own info
+				var outer = new NifConstraint { Type = type };
+				ReadConstraintInfo( r, outer ); // the constraint's own info
 				uint wrapped = r.U32();
 				r.Skip( 16 ); // the wrapped constraint's info
+				if ( wrapped is 2 or 7 )
+				{
+					ReadConstraint( r, outer, wrapped == 2 );
+					r.Skip( 8 ); // tau, damping
+					return outer;
+				}
 				int payload = wrapped switch { 0 => 32, 1 => 80, 2 => 124, 6 => 140, 7 => 120, 8 => 36, _ => -1 };
 				if ( payload < 0 ) return null;
 				r.Skip( payload + 8 ); // + tau, damping
@@ -902,6 +915,34 @@ public sealed class NifFile
 		if ( keys == 0 ) return;
 		uint kind = r.U32();
 		r.Skip( keys * (4 + valueSize * (kind == 2 ? 3 : 1) + (kind == 3 ? 12 : 0)) );
+	}
+
+	/// <summary>bhkConstraintCInfo: the two entities (A carries the constraint, usually the child body) and the priority.</summary>
+	static void ReadConstraintInfo( Reader r, NifConstraint block )
+	{
+		r.U32(); // number of entities: 2
+		block.EntityA = r.I32();
+		block.EntityB = r.I32();
+		r.U32(); // priority
+	}
+
+	/// <summary>bhkRagdollConstraintCInfo or bhkLimitedHingeConstraintCInfo in the layout of Bethesda versions up to 16:
+	/// each body's pivot and axes in its own space (Havok units), then the limits in radians.</summary>
+	static void ReadConstraint( Reader r, NifConstraint block, bool hinge )
+	{
+		static Vector3 V( Vector4 v ) => new( v.X, v.Y, v.Z );
+		block.Hinge = hinge;
+		if ( hinge )
+		{
+			block.PivotA = V( r.Vec4() ); block.AxisA = V( r.Vec4() ); block.PlaneA = V( r.Vec4() ); r.Vec4(); // perp A2
+			block.PivotB = V( r.Vec4() ); block.AxisB = V( r.Vec4() ); block.PlaneB = V( r.Vec4() ); // perp B2
+			block.TwistMin = r.F32(); block.TwistMax = r.F32(); r.F32(); // max friction
+			return;
+		}
+		block.PivotA = V( r.Vec4() ); block.PlaneA = V( r.Vec4() ); block.AxisA = V( r.Vec4() );
+		block.PivotB = V( r.Vec4() ); block.PlaneB = V( r.Vec4() ); block.AxisB = V( r.Vec4() );
+		block.ConeMax = r.F32(); block.PlaneMin = r.F32(); block.PlaneMax = r.F32();
+		block.TwistMin = r.F32(); block.TwistMax = r.F32(); r.F32(); // max friction
 	}
 
 	static NifControllerSequence ReadControllerSequence( Reader r, string type )
@@ -1229,6 +1270,29 @@ public sealed class NifRigidBody : NifShape
 	public byte Quality { get; internal set; }
 	/// <summary>bhkRigidBodyT applies its translation and rotation to the shape.</summary>
 	public bool Transformed => Type == "bhkRigidBodyT";
+	public int[] Constraints { get; internal set; } = [];
+}
+
+/// <summary>
+/// A ragdoll or limited hinge constraint (or a malleable one wrapping either) between two rigid bodies: each body's pivot,
+/// twist (or hinge) axis and plane (or zero-angle) axis in its own space, Havok units, and the limits in radians.
+/// </summary>
+public sealed class NifConstraint : NifBlock
+{
+	public int EntityA { get; internal set; } = -1;
+	public int EntityB { get; internal set; } = -1;
+	public bool Hinge { get; internal set; }
+	public Vector3 PivotA { get; internal set; }
+	public Vector3 PivotB { get; internal set; }
+	public Vector3 AxisA { get; internal set; }
+	public Vector3 AxisB { get; internal set; }
+	public Vector3 PlaneA { get; internal set; }
+	public Vector3 PlaneB { get; internal set; }
+	public float ConeMax { get; internal set; }
+	public float PlaneMin { get; internal set; }
+	public float PlaneMax { get; internal set; }
+	public float TwistMin { get; internal set; }
+	public float TwistMax { get; internal set; }
 }
 
 public sealed class NifShapeContainer : NifShape

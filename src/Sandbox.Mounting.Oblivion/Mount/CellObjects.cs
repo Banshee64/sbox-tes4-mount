@@ -537,13 +537,15 @@ static class CellObjects
 		return material;
 	}
 
-	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part )
+	/// <summary>A part's material: object.shader, or for a skinned part actor.shader (the engine's vertex path, which skins).</summary>
+	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part, bool skinned = false )
 	{
-		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}";
+		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}|{skinned}";
 		if ( _materials.TryGetValue( key, out var existing ) )
 			return existing;
 
-		var material = Material.Create( $"oblivion/object/{_materials.Count}_{System.IO.Path.GetFileNameWithoutExtension( part.Texture ?? "none" )}", "shaders/oblivion/object.shader" );
+		var material = Material.Create( $"oblivion/{(skinned ? "actor" : "object")}/{_materials.Count}_{System.IO.Path.GetFileNameWithoutExtension( part.Texture ?? "none" )}",
+			skinned ? "shaders/oblivion/actor.shader" : "shaders/oblivion/object.shader" );
 		if ( part.Texture is { } texture && mount.GetTexture( texture ) is { } color )
 			material.Set( "Color", color );
 		else

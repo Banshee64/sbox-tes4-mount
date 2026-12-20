@@ -28,11 +28,18 @@ sealed class PreparedActor
 	public sealed record Bone( string Name, string Parent, Vector3 Position, Rotation Rotation, Transform Local );
 	public sealed record Part( PreparedModel.Part Material, SkinnedVertex[] Vertices );
 	public sealed record Animation( string Name, float FrameRate, bool Looping, Transform[][] Frames );
+	/// <summary>A ragdoll body on a bone: its mass, and its Havok shapes in the bone's space (s&amp;box units).</summary>
+	public sealed record Body( string Bone, Transform Pose, float Mass, List<Capsule> Capsules, List<Sphere> Spheres, List<(Vector3 Half, Transform At)> Boxes, List<Vector3[]> Hulls );
+	/// <summary>A joint between bodies A (the child) and B, each frame in its bone's space: Z the twist or hinge axis, X the
+	/// plane or zero-angle axis. Angles in degrees, the game's.</summary>
+	public sealed record Joint( int A, int B, Transform FrameA, Transform FrameB, bool Hinge, float Swing, float TwistMin, float TwistMax );
 
 	public string Name;
 	public List<Bone> Bones = new();
 	public List<Part> Parts = new();
 	public List<Animation> Animations = new();
+	public List<Body> Bodies = new();
+	public List<Joint> Joints = new();
 	public NifCollision Hull;
 }
 
@@ -151,6 +158,9 @@ static class ActorModels
 			}
 		}
 
+		// The skeleton's Havok ragdoll: a body per bone that has one, the game's ragdoll and limited hinge constraints
+		AddRagdoll( actor, skeletonNif, boneIndex );
+
 		// A hull around the bind pose, so a spawned actor rests on the ground
 		if ( points.Count >= 4 )
 		{
@@ -174,6 +184,50 @@ static class ActorModels
 		}
 		return actor;
 	}
+
+	/// <summary>Bones whose bodies aren't limbs: the sheath and quiver placeholders hang off the pelvis with nothing drawn.</summary>
+	static bool Limb( string bone ) => !bone.Contains( "Weapon", StringComparison.OrdinalIgnoreCase ) && !bone.Contains( "Quiver", StringComparison.OrdinalIgnoreCase )
+		&& !bone.Contains( "Shield", StringComparison.OrdinalIgnoreCase ) && !bone.Contains( "Torch", StringComparison.OrdinalIgnoreCase );
+
+	static void AddRagdoll( PreparedActor actor, NifFile skeletonNif, Dictionary<string, int> boneIndex )
+	{
+		var ragdoll = NifModel.Ragdoll( skeletonNif );
+		var bodies = new Dictionary<string, (int Index, NifTransform Offset)>( StringComparer.OrdinalIgnoreCase );
+		foreach ( var body in ragdoll.Bodies )
+		{
+			if ( !boneIndex.TryGetValue( body.Bone, out int b ) || body.Shapes.IsEmpty || !Limb( body.Bone ) ) continue;
+			var offset = body.Offset;
+			System.Numerics.Vector3 At( System.Numerics.Vector3 p ) => offset.Point( p ) * OblivionUnits.Scale;
+			var shapes = body.Shapes;
+			var bone = actor.Bones[b];
+			bodies[body.Bone] = (actor.Bodies.Count, offset);
+			actor.Bodies.Add( new PreparedActor.Body( body.Bone, new Transform( bone.Position, bone.Rotation ), body.Mass,
+				shapes.Capsules.Select( c => new Capsule( ToVector( At( c.A ) ), ToVector( At( c.B ) ), c.Radius * OblivionUnits.Scale ) ).ToList(),
+				shapes.Spheres.Select( c => new Sphere( ToVector( At( c.Center ) ), c.Radius * OblivionUnits.Scale ) ).ToList(),
+				shapes.Boxes.Select( c => (ToVector( c.HalfExtents * OblivionUnits.Scale ), new Transform( ToVector( At( c.Center ) ), ToRotation( offset.Rotation * c.Rotation ) )) ).ToList(),
+				shapes.Hulls.Select( h => h.Select( p => ToVector( At( p ) ) ).ToArray() ).ToList() ) );
+		}
+		foreach ( var joint in ragdoll.Joints )
+		{
+			if ( !bodies.TryGetValue( joint.BoneA, out var a ) || !bodies.TryGetValue( joint.BoneB, out var b ) ) continue;
+			var c = joint.Constraint;
+			// a limited hinge's B side stores its second perpendicular: the zero-angle axis is it crossed with the axle
+			var planeB = c.Hinge ? System.Numerics.Vector3.Cross( c.PlaneB, c.AxisB ) : c.PlaneB;
+			actor.Joints.Add( new PreparedActor.Joint( a.Index, b.Index, Frame( a.Offset, c.PivotA, c.AxisA, c.PlaneA ), Frame( b.Offset, c.PivotB, c.AxisB, planeB ),
+				c.Hinge, c.ConeMax * (180 / MathF.PI), c.TwistMin * (180 / MathF.PI), c.TwistMax * (180 / MathF.PI) ) );
+		}
+	}
+
+	/// <summary>A constraint side as an s&amp;box joint frame in its bone's space: Z along the axis, X along the plane axis.</summary>
+	static Transform Frame( NifTransform offset, System.Numerics.Vector3 pivot, System.Numerics.Vector3 axis, System.Numerics.Vector3 plane )
+	{
+		var z = System.Numerics.Vector3.Normalize( offset.Direction( axis ) );
+		var x = offset.Direction( plane );
+		x = System.Numerics.Vector3.Normalize( x - z * System.Numerics.Vector3.Dot( x, z ) );
+		return new Transform( ToVector( offset.Point( pivot * NifModel.HavokScale ) * OblivionUnits.Scale ), Rotation.LookAt( ToVector( x ), ToVector( z ) ) );
+	}
+
+	static Vector3 ToVector( System.Numerics.Vector3 v ) => new( v.X, v.Y, v.Z );
 
 	static PreparedActor.Animation Bake( OblivionMount mount, PreparedActor actor, Dictionary<string, NifNode> nodes, string animationName, string path, string name )
 	{
@@ -213,7 +267,7 @@ static class ActorModels
 		}
 	}
 
-	/// <summary>Builds a prepared actor as a model (main thread).</summary>
+	/// <summary>Builds a prepared actor as a model (main thread): with its ragdoll when it has one, else a box to rest on.</summary>
 	public static Model Build( OblivionMount mount, PreparedActor actor, string resourceName )
 	{
 		var builder = Model.Builder.WithName( resourceName );
@@ -221,7 +275,7 @@ static class ActorModels
 			builder.AddBone( bone.Name, bone.Position, bone.Rotation, bone.Parent );
 		foreach ( var part in actor.Parts )
 		{
-			var mesh = new Mesh( CellObjects.GetMaterial( mount, part.Material ) );
+			var mesh = new Mesh( CellObjects.GetMaterial( mount, part.Material, skinned: true ) );
 			mesh.CreateVertexBuffer( part.Vertices.Length, part.Vertices );
 			mesh.CreateIndexBuffer( part.Material.Indices.Length, part.Material.Indices );
 			mesh.Bounds = part.Material.Bounds;
@@ -233,7 +287,27 @@ static class ActorModels
 			foreach ( var frame in animation.Frames )
 				output.AddFrame( frame.AsSpan() );
 		}
-		if ( actor.Hull is { } hull )
+		if ( actor.Bodies.Count > 1 )
+		{
+			var surface = Surface.FindByName( "flesh" );
+			foreach ( var body in actor.Bodies )
+			{
+				var output = builder.AddBody( Math.Max( body.Mass, 0.5f ), surface, body.Bone ).SetBindPose( body.Pose );
+				foreach ( var capsule in body.Capsules ) output.AddCapsule( capsule );
+				foreach ( var sphere in body.Spheres ) output.AddSphere( sphere );
+				foreach ( var (half, at) in body.Boxes ) output.AddBox( half, at );
+				foreach ( var hull in body.Hulls ) output.AddHull( hull.AsSpan(), null, null );
+			}
+			foreach ( var joint in actor.Joints )
+			{
+				if ( joint.Hinge )
+					// Havok measures the child against its parent; s&box the parent against the child
+					builder.AddHingeJoint( joint.A, joint.B, joint.FrameA, joint.FrameB, false ).WithTwistLimit( -joint.TwistMax, -joint.TwistMin );
+				else
+					builder.AddBallJoint( joint.A, joint.B, joint.FrameA, joint.FrameB, false ).WithSwingLimit( joint.Swing ).WithTwistLimit( joint.TwistMin, joint.TwistMax );
+			}
+		}
+		else if ( actor.Hull is { } hull )
 			foreach ( var (center, half, _) in hull.Boxes )
 				builder.AddCollisionBox( new Vector3( half.X, half.Y, half.Z ) * OblivionUnits.Scale, OblivionUnits.ToSbox( center ) );
 		return builder.Create();

@@ -103,8 +103,8 @@ static class StreamerWatcher
 		foreach ( var renderer in scene.GetAllComponents<SkinnedModelRenderer>() )
 		{
 			var path = renderer.Model?.ResourcePath;
-			if ( path is null || !path.Contains( "oblivion", StringComparison.OrdinalIgnoreCase )
-				|| !(path.Contains( "/creatures/", StringComparison.OrdinalIgnoreCase ) || path.Contains( "/npcs/", StringComparison.OrdinalIgnoreCase )) )
+			// only the NPC menu's animated actors: the spawn list's are ragdolls without animations
+			if ( path is null || !path.Contains( "oblivion", StringComparison.OrdinalIgnoreCase ) || !path.Contains( "/animated/", StringComparison.OrdinalIgnoreCase ) )
 				continue;
 			if ( !string.IsNullOrEmpty( renderer.Sequence.Name ) )
 				continue;

@@ -46,6 +46,14 @@ public sealed class NifMeshPart
 	public (byte Bone, float Weight)[][] Influences;
 }
 
+/// <summary>A ragdoll body: the node it moves, its offset from that node, its mass and friction, its shapes in its own space.</summary>
+public sealed record NifRagdollBody( string Bone, NifModel.Transform Offset, float Mass, float Friction, NifCollision Shapes );
+
+/// <summary>A constraint between two ragdoll bodies, named by their nodes: entity A first.</summary>
+public sealed record NifRagdollJoint( string BoneA, string BoneB, NifConstraint Constraint );
+
+public sealed record NifRagdoll( List<NifRagdollBody> Bodies, List<NifRagdollJoint> Joints );
+
 /// <summary>Collision for a model, in model space (game units): triangle meshes and convex pieces.</summary>
 public sealed class NifCollision
 {
@@ -118,6 +126,39 @@ public sealed class NifModel
 		}
 		Visit( root, Transform.Identity, 0 );
 		return worlds;
+	}
+
+	/// <summary>
+	/// The Havok ragdoll a skeleton carries: each node's rigid body (its shapes in the body's own space, game units, and the
+	/// body's offset from its node, set by bhkRigidBodyT), and each ragdoll or limited hinge constraint between two of them,
+	/// entity A (the body carrying it, the child) first.
+	/// </summary>
+	public static NifRagdoll Ragdoll( NifFile nif )
+	{
+		var blocks = nif.Blocks.ToDictionary( b => b.Index );
+		var bodies = new List<NifRagdollBody>();
+		var byBody = new Dictionary<int, string>();
+		foreach ( var node in nif.Blocks.OfType<NifNode>() )
+		{
+			if ( node.Collision < 0 || string.IsNullOrEmpty( node.Name ) || !blocks.TryGetValue( node.Collision, out var c ) || c is not NifCollisionObject collision
+				|| !blocks.TryGetValue( collision.Body, out var b ) || b is not NifRigidBody body || byBody.ContainsKey( collision.Body ) )
+				continue;
+			var offset = body.Transformed
+				? new Transform( new Vector3( body.Translation.X, body.Translation.Y, body.Translation.Z ) * HavokScale,
+					Transform.FromQuaternion( new Quaternion( body.Rotation.X, body.Rotation.Y, body.Rotation.Z, body.Rotation.W ) ), 1 )
+				: Transform.Identity;
+			var shapes = new NifModel();
+			shapes.AddShape( blocks, body.Shape, Transform.Identity, 0 );
+			bodies.Add( new NifRagdollBody( node.Name, offset, body.Mass, body.Friction, shapes.Collision ) );
+			byBody[collision.Body] = node.Name;
+		}
+		var joints = new List<NifRagdollJoint>();
+		foreach ( var (index, bone) in byBody )
+			foreach ( int constraint in ((NifRigidBody)blocks[index]).Constraints )
+				if ( blocks.TryGetValue( constraint, out var k ) && k is NifConstraint joint
+					&& byBody.TryGetValue( joint.EntityA, out var a ) && byBody.TryGetValue( joint.EntityB, out var other ) && a != other )
+					joints.Add( new NifRagdollJoint( a, other, joint ) );
+		return new NifRagdoll( bodies, joints.DistinctBy( j => j.Constraint.Index ).ToList() );
 	}
 
 	/// <summary>A NIF's nodes by name, in its root space (a skeleton's bind pose).</summary>

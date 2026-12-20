@@ -46,24 +46,40 @@ static class ModelResources
 			context.Add( ResourceType.Model, "trees/" + tree.EditorId.ToLowerInvariant(), new TreeModelLoader( tree ) );
 			count++;
 		}
+		// Creatures and characters three ways: a ragdoll model for the spawn list (posing), the animated model (hidden from
+		// the spawn list), and an NPC menu prefab standing in its idle
+		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader)>();
 		var characters = Characters.Read( mount.Master );
 		foreach ( var npc in characters.Npcs.Values )
-		{
-			if ( string.IsNullOrEmpty( npc.EditorId ) || !characters.Races.ContainsKey( npc.Race ) || !mount.Archives.TryGet( npc.Skeleton, out _ ) )
-				continue;
-			context.Add( ResourceType.Model, "npcs/" + npc.EditorId.ToLowerInvariant(), new NpcModelLoader( npc, characters ) );
-			count++;
-		}
-
+			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
+				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated )) );
 		foreach ( var creature in Creatures.Read( mount.Master ).Values )
+			if ( !string.IsNullOrEmpty( creature.EditorId ) && creature.Parts.Length > 0 && mount.Archives.TryGet( creature.Skeleton, out _ ) )
+				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated )) );
+
+		var shared = actors.GroupBy( a => Slug( a.Name ) ).Where( g => g.Count() > 1 ).Select( g => g.Key ).ToHashSet();
+		foreach ( var (kind, editorId, name, loader) in actors )
 		{
-			if ( string.IsNullOrEmpty( creature.EditorId ) || creature.Parts.Length == 0 || !mount.Archives.TryGet( creature.Skeleton, out _ ) )
-				continue;
-			context.Add( ResourceType.Model, "creatures/" + creature.EditorId.ToLowerInvariant(), new CreatureModelLoader( creature ) );
+			var id = editorId.ToLowerInvariant();
+			context.Add( ResourceType.Model, $"{kind}/{id}", loader( false ) );
+			var animated = loader( true );
+			animated.Flags |= ResourceFlags.DeveloperOnly;
+			context.Add( ResourceType.Model, $"animated/{kind}/{id}", animated );
 			count++;
+
+			var slug = Slug( name );
+			var title = string.IsNullOrWhiteSpace( name ) ? editorId : shared.Contains( slug ) ? $"{name} ({editorId})" : name;
+			var file = string.IsNullOrEmpty( slug ) ? id : shared.Contains( slug ) ? $"{slug}_{id}" : slug;
+			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}" );
+			prefab.Tags.Add( "npc" );
+			context.Add( ResourceType.PrefabFile, $"entities/npcs/{file}.prefab", prefab );
 		}
 		return count;
 	}
+
+	/// <summary>A name as a file name the NPC menu turns back into its title: lower case words joined by underscores.</summary>
+	static string Slug( string name ) => string.Join( '_', new string( (name ?? "").ToLowerInvariant().Select( c => char.IsLetterOrDigit( c ) ? c : ' ' ).ToArray() )
+		.Split( ' ', StringSplitOptions.RemoveEmptyEntries ) );
 
 	/// <summary>
 	/// An actor's animations as the game loads them (BuildKFFileList, Animation::AddSpecialAnimations): every .kf directly in
@@ -128,8 +144,11 @@ sealed class TreeModelLoader( TreeRecord tree ) : PreparedModelLoader
 }
 
 /// <summary>Builds a prepared actor on the main thread from one decoded on a worker thread.</summary>
-abstract class ActorModelLoader : ResourceLoader<OblivionMount>
+abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 {
+	/// <summary>With the game's animations baked in (the NPC menu's models), or none (the spawn list's ragdolls).</summary>
+	protected bool Animated => animated;
+
 	protected abstract PreparedActor Prepare( OblivionMount mount );
 
 	PreparedActor TryPrepare( OblivionMount mount )
@@ -156,11 +175,11 @@ abstract class ActorModelLoader : ResourceLoader<OblivionMount>
 }
 
 /// <summary>A creature: its skeleton, NIFZ parts and animations, looping idle when spawned.</summary>
-sealed class CreatureModelLoader( CreatureRecord creature ) : ActorModelLoader
+sealed class CreatureModelLoader( CreatureRecord creature, bool animated ) : ActorModelLoader( animated )
 {
 	protected override PreparedActor Prepare( OblivionMount mount ) => ActorModels.Prepare( mount, creature.EditorId, creature.Skeleton,
 		creature.Parts.Select( p => new ActorModels.PartSource( p ) ),
-		ModelResources.Animations( mount, creature.Folder, creature.SpecialAnimations ) );
+		Animated ? ModelResources.Animations( mount, creature.Folder, creature.SpecialAnimations ) : [] );
 }
 
 /// <summary>
@@ -169,7 +188,7 @@ sealed class CreatureModelLoader( CreatureRecord creature ) : ActorModelLoader
 /// head (its generic face) with ears, mouth, teeth, tongue and eyes, and the NPC's hair; a worn head item hides the face,
 /// a hair-slot item the hair and ears.
 /// </summary>
-sealed class NpcModelLoader( NpcRecord npc, CharacterData data ) : ActorModelLoader
+sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) : ActorModelLoader( animated )
 {
 	/// <summary>The animations a standing character needs: idles and moving, not the ~200 attack, cast and block sets.</summary>
 	static readonly string[] Animations =
@@ -255,8 +274,47 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data ) : ActorModelLoa
 			}
 		}
 
-		var animations = ModelResources.Animations( mount, Characters.AnimationFolder, npc.SpecialAnimations )
-			.Where( a => Animations.Contains( a.Name ) ).ToList();
+		var animations = Animated ? ModelResources.Animations( mount, Characters.AnimationFolder, npc.SpecialAnimations )
+			.Where( a => Animations.Contains( a.Name ) ).ToList() : [];
 		return ActorModels.Prepare( mount, npc.EditorId, npc.Skeleton, parts, animations );
+	}
+}
+
+/// <summary>
+/// A creature or character for the NPC menu: its animated model standing in its idle, with an upright capsule around it
+/// that the physgun can carry (it stays upright), as the Postal 2 mount builds its pawn prefabs.
+/// </summary>
+sealed class ActorPrefab( string title, string model ) : ResourceLoader<OblivionMount>
+{
+	protected override object Load()
+	{
+		var path = $"mount://{Host.Ident}/{model}";
+		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title )
+			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", path ).WithMetadata( "PreviewSequence", "idle" );
+		using ( builder.Scope() )
+		{
+			Game.ActiveScene.Enabled = false;
+			var loaded = Model.Load( path );
+			if ( loaded is not { IsError: false } ) return null;
+			var root = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
+			root.Tags.Add( "npc", "removable" );
+			var renderer = new GameObject( root, true, "Model" ).AddComponent<SkinnedModelRenderer>();
+			renderer.Model = loaded;
+			renderer.UseAnimGraph = false;
+			renderer.Sequence.Name = "idle";
+			renderer.Sequence.Looping = true;
+
+			var bounds = loaded.Bounds;
+			float radius = Math.Max( Math.Min( bounds.Size.x, bounds.Size.y ) * 0.35f, 4 );
+			float height = Math.Max( bounds.Maxs.z, radius * 2 );
+			renderer.LocalPosition = Vector3.Up * Math.Max( -bounds.Mins.z, 0 );
+			var capsule = root.AddComponent<CapsuleCollider>();
+			capsule.Radius = radius;
+			capsule.Start = Vector3.Up * radius;
+			capsule.End = Vector3.Up * Math.Max( height - radius, radius );
+			var body = root.AddComponent<Rigidbody>();
+			body.Locking = new PhysicsLock { Pitch = true, Roll = true };
+		}
+		return builder.Create();
 	}
 }
