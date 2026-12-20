@@ -30,6 +30,10 @@ static class OblivionActors
 	public const string LeveledTagPrefix = "oblivion_lvlc_";
 
 	public static string CreatureTag( uint formId ) => CreatureTagPrefix + formId.ToString( "x8" );
+	public const string NpcTagPrefix = "oblivion_npc_";
+	public static string NpcTag( uint formId ) => NpcTagPrefix + formId.ToString( "x8" );
+	/// <summary>Characters' actor values for the AI (NPC_ records, auto-calculated ones computed), by form ID.</summary>
+	public static readonly ConcurrentDictionary<uint, ActorStats> Characters = new();
 	public static string LeveledTag( uint formId ) => LeveledTagPrefix + formId.ToString( "x8" );
 
 	public static float Setting( string name, float fallback ) => Settings.TryGetValue( name, out var v ) ? v : fallback;

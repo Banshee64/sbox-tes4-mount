@@ -48,7 +48,7 @@ static class ModelResources
 		}
 		// Creatures and characters three ways: a ragdoll model for the spawn list (posing), the animated model (hidden from
 		// the spawn list), and an NPC menu prefab standing in its idle
-		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader, CreatureRecord Creature)>();
+		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader, CreatureRecord Creature, uint Npc)>();
 		var settings = GameSettings.ReadFloats( mount.Master );
 		var movement = new ActorMovement( settings );
 		OblivionActors.Settings = settings;
@@ -64,19 +64,19 @@ static class ModelResources
 		var characters = Characters.Read( mount.Master );
 		foreach ( var npc in characters.Npcs.Values )
 			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
-				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null) );
+				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null, npc.FormId) );
 		foreach ( var creature in Creatures.Read( mount.Master ).Values )
 		{
 			OblivionActors.Creatures[creature.FormId] = creature;
 			if ( !string.IsNullOrEmpty( creature.EditorId ) && creature.Parts.Length > 0 && mount.Archives.TryGet( creature.Skeleton, out _ ) )
-				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated ), creature) );
+				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated ), creature, 0) );
 		}
 		// leveled lists in the menu stand in for the creatures they pick from (each spawn picks one)
 		var menuLeveled = leveled.Values.Where( l => MenuActors.Contains( l.EditorId ) ).ToList();
 		var leveledMembers = menuLeveled.SelectMany( l => l.Entries ).ToHashSet();
 
 		var shared = actors.Where( a => MenuActors.Contains( a.EditorId ) ).GroupBy( a => Slug( a.Name ) ).Where( g => g.Count() > 1 ).Select( g => g.Key ).ToHashSet();
-		foreach ( var (kind, editorId, name, loader, creature) in actors )
+		foreach ( var (kind, editorId, name, loader, creature, npcId) in actors )
 		{
 			var id = editorId.ToLowerInvariant();
 			context.Add( ResourceType.Model, $"{kind}/{id}", loader( false ) );
@@ -98,7 +98,8 @@ static class ModelResources
 			var slug = Slug( name );
 			var title = string.IsNullOrWhiteSpace( name ) ? editorId : shared.Contains( slug ) ? $"{name} ({editorId})" : name;
 			var file = string.IsNullOrEmpty( slug ) ? id : shared.Contains( slug ) ? $"{slug}_{id}" : slug;
-			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated, creature, movement, creature is null ? null : OblivionActors.CreatureTag( creature.FormId ) );
+			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated, creature, movement,
+				creature is not null ? OblivionActors.CreatureTag( creature.FormId ) : OblivionActors.NpcTag( npcId ) );
 			prefab.Tags.Add( "npc" );
 			context.Add( ResourceType.PrefabFile, $"entities/npcs/{file}.prefab", prefab );
 		}
@@ -262,6 +263,12 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 	[
 		"idle", "forward", "fastforward", "backward", "fastbackward", "left", "right", "fastleft", "fastright", "turnleft", "turnright",
 		"handtohandidle", "onehandidle", "twohandidle", "bowidle", "staffidle", "torchidle", "sneakidle", "sneakforward", "swimidle", "swimforward",
+		// characters walk with the "walk" groups (weapon away) and the "handtohand" ones (fists up), as the game names them
+		"walkforward", "walkfastforward", "walkbackward", "walkfastbackward", "walkleft", "walkright", "walkturnleft", "walkturnright",
+		"handtohandforward", "handtohandfastforward", "handtohandbackward", "handtohandfastbackward", "handtohandleft", "handtohandright",
+		"handtohandturnleft", "handtohandturnright", "handtohandequip", "handtohandunequip", "handtohandrecoil", "handtohandstagger",
+		"handtohandattackleft", "handtohandattackright", "handtohandattackpower", "handtohandattackforwardpower", "handtohandattackbackpower",
+		"handtohandattackleftpower", "handtohandattackrightpower", "handtohandblockidle", "handtohandblockhit",
 	];
 
 	/// <summary>
@@ -558,12 +565,11 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 			// a creature's base scale (BNAM: the mud crab is half size, the timber wolf 1.25) scales its whole model
 			float scale = creature is not null && creature.BaseScale > 0 ? creature.BaseScale : 1;
 			var bounds = new BBox( loaded.Bounds.Mins * scale, loaded.Bounds.Maxs * scale );
-			if ( creature is not null )
-			{
-				renderer.LocalScale = scale;
-				// Oblivion actors face +Y; navigation turns an NPC's +X along its path
-				renderer.LocalRotation = Rotation.FromYaw( -90 );
-			}
+			// an actor with a brain: a creature, or a character tagged with its NPC record
+			bool ai = movement is not null && (creature is not null || tag?.StartsWith( OblivionActors.NpcTagPrefix ) == true);
+			if ( creature is not null ) renderer.LocalScale = scale;
+			// Oblivion actors face +Y; navigation turns an NPC's +X along its path
+			if ( ai ) renderer.LocalRotation = Rotation.FromYaw( -90 );
 			// the game's character controller shape (bhkCharacterController): characters the default capsule, creatures
 			// the one built from their skeleton's BSBound; the root stands where the game's reference does, on the ground
 			var shape = Collision( creature, loaded, scale );
@@ -573,15 +579,15 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 			{
 				var capsule = root.AddComponent<CapsuleCollider>();
 				capsule.Radius = k.Radius * OblivionUnits.Scale;
-				capsule.Start = ToRoot( k.A, creature is not null );
-				capsule.End = ToRoot( k.B, creature is not null );
+				capsule.Start = ToRoot( k.A, ai );
+				capsule.End = ToRoot( k.B, ai );
 			}
 			float radius = shape.Radius * OblivionUnits.Scale;
 			float height = shape.Height * OblivionUnits.Scale;
 			var body = root.AddComponent<Rigidbody>();
 			body.Locking = new PhysicsLock { Pitch = true, Roll = true };
 
-			if ( creature is not null && movement is not null )
+			if ( ai )
 			{
 				// walks on the navmesh at the game's speeds: the agent moves the object, the body only follows (as the
 				// sandbox's own NPCs); the brain (OblivionCreatureNpc) is attached at runtime by the watcher
@@ -591,8 +597,9 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 				// the NPC framework lets the body simulate when it thinks it's off the ground (often on bumpy terrain):
 				// with yaw free, ground friction spun it. Navigation turns it by setting its rotation, which locks allow
 				body.Locking = new PhysicsLock { Pitch = true, Yaw = true, Roll = true };
-				float walk = movement.CreatureWalk( creature.Speed ) * OblivionUnits.Scale;
-				float run = movement.Run( movement.CreatureWalk( creature.Speed ), creature.Combat ) * OblivionUnits.Scale;
+				// until the brain sets the game's speeds for this actor (OblivionCreatureNpc.ApplySpeeds)
+				float walk = (creature is not null ? movement.CreatureWalk( creature.Speed ) : movement.CharacterWalk( 50, false )) * OblivionUnits.Scale;
+				float run = walk;
 				var agent = root.AddComponent<NavMeshAgent>();
 				agent.Radius = radius;
 				agent.Height = height;

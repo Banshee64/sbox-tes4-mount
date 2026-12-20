@@ -119,14 +119,14 @@ partial class OblivionCreatureNpc
 	/// <summary>Health and maximum from the creature record, once it's known.</summary>
 	void SetUpHealth()
 	{
-		if ( Creature is null || Creature.Health <= 0 ) return;
-		MaxHealth = Creature.Health;
-		Health = Creature.Health;
+		if ( Stats is null || Stats.Health <= 0 ) return;
+		MaxHealth = Stats.Health;
+		Health = Stats.Health;
 	}
 
 	float Scale => Renderer.IsValid() && Renderer.LocalScale.x > 0 ? Renderer.LocalScale.x : 1;
-	public float ReachGame => Creature is null ? 32 : Formulas.Reach( Creature, Scale );
-	public float AttackDamage => Creature is null ? 0 : Formulas.CreatureAttackDamage( Creature, 1, OblivionTargets.PlayerLevel );
+	public float ReachGame => Stats is null ? 32 : Formulas.Reach( Stats, Scale );
+	public float AttackDamage => Stats is null ? 0 : Formulas.AttackDamage( Stats, 1, OblivionTargets.PlayerLevel );
 	float Radius => GetComponent<NavMeshAgent>()?.Radius ?? 16;
 	bool Exterior => StreamerWatcher.IsOblivionWorld( Scene ) || !IsInterior();
 
@@ -177,7 +177,7 @@ partial class OblivionCreatureNpc
 		bool sneaking = target.Root.GetComponentInChildren<PlayerController>()?.IsDucking == true;
 		bool attacked = target.Root == _attackedBy;
 		return Formulas.DetectionLevel( WorldPosition.Distance( target.WorldPosition ) / U, Exterior, CanSee( target ), moving, running, 0,
-			OblivionTargets.InCombat( Scene, target ), OblivionTargets.LightOn( Scene, target ), Creature?.Stealth ?? 5,
+			OblivionTargets.InCombat( Scene, target ), OblivionTargets.LightOn( Scene, target ), Stats?.Sneak ?? 5,
 			sneaking ? OblivionTargets.PlayerSneak : 0, sneaking, attacked );
 	}
 
@@ -191,7 +191,7 @@ partial class OblivionCreatureNpc
 		int personality = OblivionTargets.PlayerPersonality;
 		(uint, int)[] factions = null;
 		bool weapon = false;
-		if ( target.Root.GetComponentInChildren<OblivionCreatureNpc>() is { Creature: { } other } creature )
+		if ( target.Root.GetComponentInChildren<OblivionCreatureNpc>() is { Stats: { } other } creature )
 		{
 			personality = other.Personality;
 			factions = other.Factions;
@@ -199,8 +199,8 @@ partial class OblivionCreatureNpc
 		}
 		else if ( OblivionTargets.IsPlayer( target ) )
 			weapon = OblivionTargets.WeaponDrawn( target );
-		var (reaction, rank) = CombatFormulas.FactionReaction( Creature.Factions, factions, OblivionActors.FactionReactions );
-		return Formulas.Disposition( Creature.Personality, personality, reaction, weapon, rank );
+		var (reaction, rank) = CombatFormulas.FactionReaction( Stats.Factions, factions, OblivionActors.FactionReactions );
+		return Formulas.Disposition( Stats.Personality, personality, reaction, weapon, rank );
 	}
 
 	/// <summary>Whether a target may be fought now: the engine's NPC switches (AI off, notarget for players) are honoured.</summary>
@@ -209,7 +209,7 @@ partial class OblivionCreatureNpc
 	/// <summary>Twice a second: look for players to engage, or lose the one it's fighting (HighProcess::RunDetection).</summary>
 	void UpdateCombatAwareness()
 	{
-		if ( Creature is null || Health <= 0 || _sinceDetectionCheck < 0.5f ) return;
+		if ( Stats is null || Health <= 0 || _sinceDetectionCheck < 0.5f ) return;
 		_sinceDetectionCheck = 0;
 		if ( !NpcConVars.Enabled ) return;
 
@@ -234,7 +234,7 @@ partial class OblivionCreatureNpc
 		foreach ( var (actor, distance) in candidates )
 		{
 			float disposition = DispositionTo( actor );
-			float engage = Formulas.WantsEngageCombat( Creature.Aggression, disposition, distance );
+			float engage = Formulas.WantsEngageCombat( Stats.Aggression, disposition, distance );
 			if ( engage <= 0 ) continue;
 			float detection = DetectionOf( actor );
 			if ( detection <= Formulas.SeenMin ) continue;
@@ -270,9 +270,9 @@ partial class OblivionCreatureNpc
 	/// <summary>Fight or flee (CombatController::ChooseStrategy).</summary>
 	void ChooseStrategy()
 	{
-		if ( Creature is null || _cornered || !CombatTarget.IsValid() ) return;
+		if ( Stats is null || _cornered || !CombatTarget.IsValid() ) return;
 		float health = MaxHealth > 0 ? Health / MaxHealth : 1;
-		bool flee = Formulas.ChoosesFlee( Creature.Confidence, health, AttackDamage );
+		bool flee = Formulas.ChoosesFlee( Stats.Confidence, health, AttackDamage );
 		if ( flee && !Fleeing )
 		{
 			Fleeing = true;
@@ -280,7 +280,7 @@ partial class OblivionCreatureNpc
 			_sinceFleeStart = 0;
 			_sinceThreatNear = 0;
 			_hitsWhileFleeing = 0;
-			Log( $"flees (flee score {Formulas.FleeScore( Creature.Confidence, health ):0.0} over melee {Formulas.MeleeScore( AttackDamage ):0.0}, health {health:P0})" );
+			Log( $"flees (flee score {Formulas.FleeScore( Stats.Confidence, health ):0.0} over melee {Formulas.MeleeScore( AttackDamage ):0.0}, health {health:P0})" );
 		}
 	}
 
@@ -422,7 +422,7 @@ partial class OblivionCreatureNpc
 			Renderer.Morphs.Set( morph, sequence?.MorphWeight( morph, time, false ) ?? 0 );
 	}
 
-	void Log( string text ) => Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Creature?.EditorId}) {text}" );
+	void Log( string text ) => Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Stats?.EditorId}) {text}" );
 }
 
 /// <summary>Fighting its combat target: close in, then attack or hold by the game's melee decision.</summary>
@@ -483,7 +483,7 @@ sealed class OblivionMeleeTask : BaseTask
 		npc.FaceTowards( target );
 		if ( Time.Now < _waitUntil ) return TaskResult.Running;
 
-		var (attack, hold) = formulas.MeleeScores( npc.Creature?.Combat ?? 50, false, false );
+		var (attack, hold) = formulas.MeleeScores( npc.Stats?.HandToHand ?? 50, false, false );
 		float roll = (float)_random.NextDouble() * (attack + hold);
 		if ( (roll < attack || _held) && npc.AngleTo( target ) < formulas.HitConeAngle )
 		{

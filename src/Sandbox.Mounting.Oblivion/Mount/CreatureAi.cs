@@ -100,11 +100,14 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	/// would attack a player on sight (its engage score against the player stand-ins, and it doesn't flee at full health) is a
 	/// monster, which allies and enemies fight and citizens fear; any other is a citizen, wildlife.
 	/// </summary>
-	public override string Faction => Creature is { } c && HostileToPlayers( c ) ? Factions.Monster : Factions.Citizen;
+	public override string Faction => Stats is { } s && HostileToPlayers( s ) ? Factions.Monster : Factions.Citizen;
 
-	static bool HostileToPlayers( CreatureRecord c ) =>
-		Formulas.WantsEngageCombat( c.Aggression, Formulas.Disposition( c.Personality, OblivionTargets.PlayerPersonality, 0, false ), 500 ) > 0
-		&& !Formulas.ChoosesFlee( c.Confidence, 1, Formulas.CreatureAttackDamage( c, 1, OblivionTargets.PlayerLevel ) );
+	static bool HostileToPlayers( ActorStats s ) =>
+		Formulas.WantsEngageCombat( s.Aggression, Formulas.Disposition( s.Personality, OblivionTargets.PlayerPersonality, 0, false ), 500 ) > 0
+		&& !Formulas.ChoosesFlee( s.Confidence, 1, Formulas.AttackDamage( s, 1, OblivionTargets.PlayerLevel ) );
+
+	/// <summary>Its actor values for the AI (creature or character).</summary>
+	public ActorStats Stats { get; private set; }
 
 	string _sequence;
 	IReadOnlyDictionary<string, float> _speeds;
@@ -130,7 +133,9 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	{
 		foreach ( var tag in GameObject.Tags.TryGetAll() )
 		{
-			if ( tag.StartsWith( OblivionActors.CreatureTagPrefix ) && uint.TryParse( tag[OblivionActors.CreatureTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var crea ) )
+			if ( tag.StartsWith( OblivionActors.NpcTagPrefix ) && uint.TryParse( tag[OblivionActors.NpcTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var npc ) )
+				Stats ??= OblivionActors.Characters.GetValueOrDefault( npc );
+			else if ( tag.StartsWith( OblivionActors.CreatureTagPrefix ) && uint.TryParse( tag[OblivionActors.CreatureTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var crea ) )
 				Creature ??= OblivionActors.Creatures.GetValueOrDefault( crea );
 			else if ( tag.StartsWith( OblivionActors.LeveledTagPrefix ) && uint.TryParse( tag[OblivionActors.LeveledTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var list ) )
 			{
@@ -142,14 +147,16 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 				}
 			}
 		}
-		if ( Creature is null ) return;
+		if ( Creature is not null ) Stats = ActorStats.From( Creature );
+		if ( Stats is null ) return;
 
 		// the kill feed and anything else naming it: the game's name for it (FULL), as other NPCs show theirs
-		if ( !string.IsNullOrWhiteSpace( Creature.Name ) ) DisplayName = Creature.Name;
+		if ( !string.IsNullOrWhiteSpace( Stats.Name ) ) DisplayName = Stats.Name;
 		ApplySpeeds();
 	}
 
 	IReadOnlyDictionary<string, float> _speedsAppliedFor;
+	bool _speedsAppliedFighting;
 
 	/// <summary>
 	/// The game's movement speeds as its creatures actually cover ground. A high-process actor moves by its animation's root
@@ -163,14 +170,26 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	/// </summary>
 	void ApplySpeeds()
 	{
-		if ( Creature is null || GetComponent<NavigationLayer>() is not { } navigation ) return;
+		if ( Stats is null || GetComponent<NavigationLayer>() is not { } navigation ) return;
 		var anims = _speeds ?? ActorLocomotion.Get( Renderer?.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer?.Model?.Name );
-		float walk = OblivionActors.Movement.CreatureWalk( Creature.Speed );
-		float forwardTravel = anims?.GetValueOrDefault( "forward" ) ?? 0, fastTravel = anims?.GetValueOrDefault( "fastforward" ) ?? 0;
-		float runRatio = forwardTravel > 0 && fastTravel > 0 ? fastTravel / forwardTravel : 1;
 		float scale = Scale;
-		navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
-		navigation.RunSpeed = walk * runRatio * scale * OblivionUnits.Scale;
+		if ( Stats.IsCreature )
+		{
+			float walk = OblivionActors.Movement.CreatureWalk( Stats.Speed );
+			float forwardTravel = anims?.GetValueOrDefault( "forward" ) ?? 0, fastTravel = anims?.GetValueOrDefault( "fastforward" ) ?? 0;
+			float runRatio = forwardTravel > 0 && fastTravel > 0 ? fastTravel / forwardTravel : 1;
+			navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
+			navigation.RunSpeed = walk * runRatio * scale * OblivionUnits.Scale;
+		}
+		else
+		{
+			// a character (Actor::SetAnimationMoveSpeed, NPC branch): walk groups go at its walk speed, run groups at its
+			// run speed (GetRunSpeed: walk × (athletics × fMoveRunAthleticsMult ÷ 100 + fMoveRunMult)); its fists are up
+			// while it fights, which drops the no-weapon walk bonus
+			float walk = OblivionActors.Movement.CharacterWalk( Stats.Speed, CombatTarget.IsValid() );
+			navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
+			navigation.RunSpeed = OblivionActors.Movement.Run( walk, Stats.Athletics ) * scale * OblivionUnits.Scale;
+		}
 		navigation.RunDistance = float.MaxValue;
 		if ( GetComponent<NavMeshAgent>() is { } agent )
 		{
@@ -178,6 +197,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 			agent.Acceleration = Math.Max( agent.MaxSpeed * 2, 100 );
 		}
 		_speedsAppliedFor = anims;
+		_speedsAppliedFighting = CombatTarget.IsValid();
 	}
 
 	async System.Threading.Tasks.Task WearModelOf( CreatureRecord creature )
@@ -214,12 +234,12 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	{
 		if ( SelectCombatSchedule() is { } combat ) return combat;
 		// the first package whose conditions hold runs, as the game's package list does
-		var package = Creature?.Packages?.Select( f => OblivionActors.Packages.GetValueOrDefault( f ) )
+		var package = Stats?.Packages?.Select( f => OblivionActors.Packages.GetValueOrDefault( f ) )
 			.FirstOrDefault( p => p is not null && p.ConditionsHold( Evaluate ) );
 		if ( package != Package )
 		{
 			Package = package;
-			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Creature?.EditorId}) runs package {package?.EditorId ?? "none"}" );
+			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Stats?.EditorId}) runs package {package?.EditorId ?? "none"}" );
 			if ( GetComponent<NavigationLayer>() is { } navigation )
 				navigation.RunDistance = package?.AlwaysRun == true ? 0 : float.MaxValue;
 		}
@@ -230,7 +250,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		wander.Home = _home;
 		wander.Radius = package.Radius;
 		wander.Interior = IsInterior();
-		wander.Energy = Creature.Energy;
+		wander.Energy = Stats.Energy;
 		return wander;
 	}
 
@@ -276,6 +296,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		if ( !Renderer.IsValid() || PlayingAction ) return;
 		_speeds ??= ActorLocomotion.Get( Renderer.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer.Model?.Name );
 		if ( _speeds is not null && !ReferenceEquals( _speeds, _speedsAppliedFor ) ) ApplySpeeds(); // the model (and its travel) is known now
+		else if ( Stats is { IsCreature: false } && CombatTarget.IsValid() != _speedsAppliedFighting ) ApplySpeeds(); // fists up or down
 		var agent = GetComponent<NavMeshAgent>();
 		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
 		_smoothedSpeed += (speed - _smoothedSpeed) * Math.Clamp( Time.Delta * 6, 0, 1 );
@@ -286,17 +307,19 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		float rate = 1;
 		if ( moving && _speeds is not null )
 		{
-			float walk = _speeds.GetValueOrDefault( "forward" ) * scale, run = _speeds.GetValueOrDefault( "fastforward" ) * scale;
+			string forward = MoveGroup( "forward" ), fastForward = MoveGroup( "fastforward" );
+			float walk = _speeds.GetValueOrDefault( forward ) * scale, run = _speeds.GetValueOrDefault( fastForward ) * scale;
 			var navigation = GetComponent<NavigationLayer>();
 			float walkSpeed = navigation?.WalkSpeed ?? walk, runSpeed = navigation?.RunSpeed ?? run;
 			bool running = run > 0 && _smoothedSpeed > (walkSpeed + runSpeed) * 0.5f;
-			sequence = running ? "fastforward" : walk > 0 ? "forward" : "idle";
+			sequence = running ? fastForward : walk > 0 ? forward : "idle";
 			float animated = running ? run : walk;
 			// the game plays the group at the speed multiplier: travel covered ÷ the group's own travel at this scale
 			if ( animated > 0 ) rate = Math.Clamp( _smoothedSpeed / animated, 0.1f, 10f );
 		}
 		// fighting, the hand-to-hand versions of the movement groups where it has them
-		if ( CombatTarget.IsValid() && !Fleeing && FindSequence( sequence ) is { } combatSequence ) sequence = combatSequence;
+		// (a character's weaponless "walk" groups give way to its "handtohand" ones)
+		if ( CombatTarget.IsValid() && !Fleeing && FindSequence( sequence.StartsWith( "walk" ) ? sequence[4..] : sequence ) is { } combatSequence ) sequence = combatSequence;
 		if ( _action is not null ) { _action = null; _sequence = null; } // an attack just ended: back to moving or standing
 		if ( _sequence != sequence && (_sequence is null || _sinceSequenceChange > 0.4f) )
 		{
@@ -309,4 +332,8 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		}
 		Renderer.Sequence.PlaybackRate = _sequence == "idle" ? 1 : rate;
 	}
+
+	/// <summary>A movement group by the game's name: a creature's own ("forward"), or a character's weaponless one ("walkforward").</summary>
+	string MoveGroup( string name ) =>
+		Sequences is { } sequences && !sequences.ContainsKey( name ) && sequences.ContainsKey( "walk" + name ) ? "walk" + name : name;
 }

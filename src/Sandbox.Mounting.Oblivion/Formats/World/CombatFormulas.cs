@@ -95,6 +95,34 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 	public float CreatureAttackDamage( CreatureRecord creature, float fatigueFraction = 1, int playerLevel = 1 ) =>
 		creature.BaseDamage( playerLevel, S( "fCreatureCalcDamage", 1 ) ) * FatigueMult( fatigueFraction );
 
+	/// <summary>An actor's unarmed blow: a creature's as Creature::GetAttackDamage (characters: see NpcAttackDamage).</summary>
+	public float AttackDamage( ActorStats actor, float fatigueFraction = 1, int playerLevel = 1 ) =>
+		actor is null ? 0 : actor.Creature is { } c ? CreatureAttackDamage( c, fatigueFraction, playerLevel )
+		: HandToHandDamage( actor.HandToHand, actor.Luck, actor.Strength, fatigueFraction );
+
+	/// <summary>An actor's reach (game units): a creature's as Creature::GetReach, a character's unarmed one as Actor::GetReach
+	/// (fCombatDistance × fHandReachMult, not scaled).</summary>
+	public float Reach( ActorStats actor, float scale ) =>
+		actor?.Creature is { } c ? Reach( c, scale ) : S( "fCombatDistance", 128 ) * S( "fHandReachMult", 0.5f );
+
+	/// <summary>GamePlayFormulas::GetLuckModifiedSkill: skill + luck × fActorLuckSkillMult + iActorLuckSkillBase, within 0-100.</summary>
+	public float LuckModifiedSkill( int skill, int luck ) =>
+		Math.Clamp( skill + luck * S( "fActorLuckSkillMult", 0.4f ) + S( "iActorLuckSkillBase", -20 ), 0, 100 );
+
+	/// <summary>
+	/// CombatFormulas::CalcHandToHandDamage, the health damage of a character's unarmed blow: (strength (≤100) ÷ 100 ×
+	/// fHandDamageStrengthMult + base) × (luck-modified skill ÷ 100 × fHandDamageSkillMult + base) × the fatigue multiplier,
+	/// mapped onto fHandHealthMin..Max by that value (at most 1).
+	/// </summary>
+	public float HandToHandDamage( int skill, int luck, int strength, float fatigueFraction = 1 )
+	{
+		float fskill = LuckModifiedSkill( skill, luck ) * 0.01f * S( "fHandDamageSkillMult", 1 ) + S( "fHandDamageSkillBase", 0 );
+		float fstrength = Math.Min( strength, 100 ) * 0.01f * S( "fHandDamageStrengthMult", 0.75f ) + S( "fHandDamageStrengthBase", 0 );
+		float damage = fstrength * fskill * FatigueMult( fatigueFraction );
+		float min = S( "fHandHealthMin", 1 ), max = S( "fHandHealthMax", 20 );
+		return min + (max - min) * Math.Min( damage, 1 );
+	}
+
 	/// <summary>Creature::GetReach: RNAM, doubled for giants, times its scale (game units).</summary>
 	public float Reach( CreatureRecord creature, float scale ) =>
 		creature.Reach * (creature.Type == CreatureRecord.Giant ? S( "fCombatGiantCreatureReachMult", 2 ) : 1) * scale;

@@ -168,11 +168,11 @@ sealed partial class OblivionCreatureNpc
 		var hit = PlayCreatureSound( CreatureSoundType.Weapon, 0.98f, 0, at );
 		if ( !hit.IsValid() && OblivionActors.SoundsByEditorId.TryGetValue( "WPNHitHand", out var hand ) ) OblivionSounds.Play( hand, at, 0.98f );
 		if ( damage <= 0 ) return;
-		var creature = at.GetComponentInChildren<OblivionCreatureNpc>()?.Creature;
-		// s&box's own NPCs and players count as people (flesh)
-		string name = creature is null ? "PHYDamageFlesh" : creature.Type == 2 ? "PHYDamageBone" : "PHYDamageFur";
+		var struck = at.GetComponentInChildren<OblivionCreatureNpc>()?.Stats;
+		// characters, s&box's own NPCs and players count as people (flesh)
+		string name = struck is not { IsCreature: true } ? "PHYDamageFlesh" : struck.CreatureType == 2 ? "PHYDamageBone" : "PHYDamageFur";
 		if ( !OblivionActors.SoundsByEditorId.TryGetValue( name, out var damageSound ) ) return;
-		float baseHealth = creature?.Health > 0 ? creature.Health : 100;
+		float baseHealth = struck?.Health > 0 ? struck.Health : 100;
 		float ratio = Math.Min( damage / baseHealth, 1 );
 		OblivionSounds.Play( damageSound, at, 0.98f, 1 - ratio / 10 - 0.05f );
 	}

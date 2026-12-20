@@ -44,5 +44,20 @@ public sealed class ActorMovement( IReadOnlyDictionary<string, float> settings )
 	}
 
 	/// <summary>Run speed from walk speed and Athletics (a creature's combat skill).</summary>
+	/// <summary>
+	/// GamePlayFormulas::GetActorWalkSpeed for a character (game units/s): its own walk range, and with no weapon drawn
+	/// the no-weapon encumbrance effect and ×fMoveNoWeaponMult. Encumbrance is capped at fMoveWeightMax first.
+	/// </summary>
+	public float CharacterWalk( float speed, bool weaponDrawn, float encumbrance = 0 )
+	{
+		float min = Get( "fMoveWeightMin", 0 ), max = Get( "fMoveWeightMax", 100 );
+		encumbrance = Math.Min( encumbrance, max );
+		float effect = weaponDrawn ? Get( "fMoveEncumEffect", 0.4f ) : Get( "fMoveEncumEffectNoWea", 0.3f );
+		float walk = (1 - (encumbrance + min) / (max - min) * effect)
+			* (Get( "fMoveCharWalkMin", 90 ) + (Get( "fMoveCharWalkMax", 130 ) - Get( "fMoveCharWalkMin", 90 )) * (speed * 0.01f));
+		if ( !weaponDrawn ) walk *= Get( "fMoveNoWeaponMult", 1.2f );
+		return Math.Max( walk, 0 );
+	}
+
 	public float Run( float walk, float athletics ) => walk * (Get( "fMoveRunAthleticsMult", 1 ) * athletics * 0.01f + Get( "fMoveRunMult", 3 ));
 }
