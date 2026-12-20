@@ -95,7 +95,7 @@ internal static class OblivionSky
 			Sandbox.Internal.GlobalGameNamespace.Log.Warning( "Oblivion: no climate or weather for the sky; lights left at defaults" );
 			return;
 		}
-		var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ) );
+		var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ), OblivionActors.Settings );
 
 		var sun = new GameObject( true, "sun" );
 		var light = sun.AddComponent<DirectionalLight>();
@@ -136,7 +136,7 @@ internal static class OblivionSky
 			return live;
 		var climate = ClimateOf( mount, worldFormId );
 		var weather = WeatherOf( mount, climate );
-		return climate is null || weather is null ? null : SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ) );
+		return climate is null || weather is null ? null : SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ), OblivionActors.Settings );
 	}
 
 	static Material _material;
@@ -222,7 +222,7 @@ internal static class OblivionSky
 		if ( climate is null || weather is null )
 			return null;
 		var watch = System.Diagnostics.Stopwatch.StartNew();
-		var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ) );
+		var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ), OblivionActors.Settings );
 		var material = CreateMaterial( "oblivion_sky", CreateCube( Bake( mount, weather, climate, state ), "oblivion/sky" ) );
 		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: baked the {weather.EditorId} sky at {Hour:0.##}h ({CubeSize}² faces) in {watch.ElapsedMilliseconds} ms" );
 		return material;

@@ -67,6 +67,16 @@ public static class SkyRenderer
 	/// <summary>Renders the faces: <c>size × size</c> RGB floats each, display values.</summary>
 	public static float[][] Render( Input input, int size )
 	{
+		// The stars' models turned once (Stars::Update: MakeRotation about fStarsRotateXAxis/Y/Z) for all six faces
+		var stars = new List<(SkyStarMesh Piece, Vector3[] Turned)>();
+		if ( input.State.StarsAlpha > 0 )
+			foreach ( var piece in input.Stars )
+			{
+				var turned = new Vector3[piece.Mesh.Vertices.Length];
+				for ( int i = 0; i < turned.Length; i++ ) turned[i] = SkyState.Rotate( piece.Mesh.Vertices[i], input.State.StarsAngle, input.State.StarsAxis );
+				stars.Add( (piece, turned) );
+			}
+
 		var faces = new float[6][];
 		for ( int f = 0; f < 6; f++ )
 		{
@@ -84,16 +94,15 @@ public static class SkyRenderer
 
 			// The stars (Stars.cpp; SKYHORIZFADE.vso, SKYSHORIZFADE.pso), additive: texture by the Stars colour (the game sets
 			// the vertex rgb to (1, 0, 0), so only BlendColor[0] counts), alpha texture by vertex alpha by the stars' alpha by
-			// a fade over the first 7 sky units above the eye (saturate(z / 7) in the vertex shader). The model turns about Z.
+			// a fade over the first 7 sky units above the eye (saturate(z / 7) in the vertex shader). The model turns about the
+			// stars' axis.
 			if ( input.State.StarsAlpha > 0 )
 			{
 				var starColor = input.State.Color( WeatherColorType.Stars );
-				float starAlpha = input.State.StarsAlpha, angle = input.State.StarsAngle;
-				foreach ( var piece in input.Stars )
+				float starAlpha = input.State.StarsAlpha;
+				foreach ( var (piece, turned) in stars )
 				{
 					var mesh = piece.Mesh;
-					var turned = new Vector3[mesh.Vertices.Length];
-					for ( int i = 0; i < turned.Length; i++ ) turned[i] = SkyState.RotateZ( mesh.Vertices[i], angle );
 					target.Draw( turned, mesh.Indices, i =>
 					{
 						var (color, uv) = Vertex( mesh, i, null );

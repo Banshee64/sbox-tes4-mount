@@ -143,6 +143,46 @@ public class SkyTests( ITestOutputHelper output )
 	}
 
 	[SkippableFact]
+	public void TheSkyTakesTheMastersSettings()
+	{
+		OblivionData.Require();
+		var climate = Climate.ReadAll( OblivionData.Master )[0x15F];
+		var clear = Weather.ReadAll( OblivionData.Master )[0x38EEE];
+		var gmst = GameSettings.ReadFloats( OblivionData.Master );
+		var settings = SkySettings.From( gmst );
+		// Oblivion.esm overrides these of the game's defaults
+		Assert.Equal( 1f, settings.DaytimeColorExtension );
+		Assert.Equal( 0.5f, settings.SunAlphaTransTime );
+		Assert.Equal( 1.9793f, settings.StarsRotateDays, 4 );
+		Assert.Equal( (60f, 75f, 4f, 100), (settings.Masser.AngleFadeStart, settings.Masser.AngleFadeEnd, settings.Masser.AngleShadowEarlyFade, settings.Masser.Size) );
+		Assert.Equal( (80f, 65f, 4f, 40), (settings.Secunda.AngleFadeStart, settings.Secunda.AngleFadeEnd, settings.Secunda.AngleShadowEarlyFade, settings.Secunda.Size) );
+		Assert.Equal( 1f, settings.StarsAxis.Length(), 5 );
+		Assert.True( settings.StarsAxis.Y > 0.6f, $"{settings.StarsAxis}" ); // tilted well off Z
+		// and the defaults stand when there are no settings
+		Assert.Same( SkySettings.Default, SkySettings.From( null ) );
+		Assert.Equal( Moon.Masser, SkySettings.Default.Masser );
+
+		// The colour transitions start an hour before sunrise (6:00): at 5:00 still night, at 5:30 part sunrise
+		Assert.Equal( (0f, 0f, 0f, 1f), SkyState.TimeWeights( climate, 4.99f, settings ) );
+		Assert.True( SkyState.TimeWeights( climate, 5.5f, settings ).Sunrise > 0 );
+		Assert.Equal( 0f, SkyState.TimeWeights( climate, 5.5f ).Sunrise );
+		// The sun fades in over half an hour around sunrise begin: fully in by 6:15
+		var state = SkyState.At( clear, climate, 6.25f, 1, gmst );
+		Assert.Equal( clear.SunGlare / 255f, state.SunAlpha, 5 );
+		// The stars turn once in 1.9793 days about the tilted axis; Masser's quad is 100 units across each way
+		Assert.Equal( MathF.Tau / 1.9793f, SkyState.At( clear, climate, 0, 1, gmst ).StarsAngle, 3 );
+		Assert.Equal( settings.StarsAxis, state.StarsAxis );
+		Assert.Equal( 100f, state.Moons[0].Right.Length(), 3 );
+	}
+
+	[SkippableFact]
+	public void RotateMatchesRotateZAboutZ()
+	{
+		var v = new Vector3( 0.3f, -1.2f, 0.7f );
+		Assert.True( Vector3.Distance( SkyState.RotateZ( v, 0.8f ), SkyState.Rotate( v, 0.8f, Vector3.UnitZ ) ) < 1e-6f );
+	}
+
+	[SkippableFact]
 	public void RendersTheMidnightSky()
 	{
 		OblivionData.Require();

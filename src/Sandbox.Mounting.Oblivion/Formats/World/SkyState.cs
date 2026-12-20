@@ -14,12 +14,12 @@ using Vector3 = System.Numerics.Vector3;
 /// </summary>
 public sealed class SkyState
 {
-	/// <summary>fDaytimeColorExtension: the colour transitions start this many hours before sunrise and end this many after sunset.</summary>
+	/// <summary>fDaytimeColorExtension's default: the colour transitions start this many hours before sunrise and end this many after sunset.</summary>
 	public const float DaytimeColorExtension = 0.5f;
-	/// <summary>fSunAlphaTransTime: the sun fades in over this many hours around sunrise begin, and out around sunset end.</summary>
+	/// <summary>fSunAlphaTransTime's default: the sun fades in over this many hours around sunrise begin, and out around sunset end.</summary>
 	public const float SunAlphaTransTime = 2f;
 	public const float SunXExtreme = -400f, SunYExtreme = 25f, SunZExtreme = -100f;
-	/// <summary>fStarsRotateDays: the stars turn once in this many game days.</summary>
+	/// <summary>fStarsRotateDays's default: the stars turn once in this many game days.</summary>
 	public const float StarsRotateDays = 4f;
 
 	public float Hour { get; private init; }
@@ -36,20 +36,23 @@ public sealed class SkyState
 	public float SunAlpha { get; private init; }
 	/// <summary>How visible the stars are, 0-1.</summary>
 	public float StarsAlpha { get; private init; }
-	/// <summary>The stars' turn about Z, radians, in Gamebryo's sense (<see cref="RotateZ"/>).</summary>
+	/// <summary>The stars' turn about <see cref="StarsAxis"/>, radians, in Gamebryo's sense (<see cref="Rotate"/>).</summary>
 	public float StarsAngle { get; private init; }
+	/// <summary>The axis the stars turn about (unit length): fStarsRotateXAxis/Y/Z, (0, 0, 1) by default.</summary>
+	public Vector3 StarsAxis { get; private init; } = Vector3.UnitZ;
 	/// <summary>The climate's moons (Masser, then Secunda, as the game adds them).</summary>
 	public IReadOnlyList<MoonState> Moons { get; private init; } = [];
 
 	public Vector3 Color( WeatherColorType type ) => Colors[(int)type];
 
 	/// <summary>How much of each time of day's colours the hour takes: sunrise, day, sunset, night.</summary>
-	public static (float Sunrise, float Day, float Sunset, float Night) TimeWeights( Climate climate, float hour )
+	public static (float Sunrise, float Day, float Sunset, float Night) TimeWeights( Climate climate, float hour, SkySettings settings = null )
 	{
-		float begin = Math.Max( 0f, Climate.Hours( climate.SunriseBegin ) - DaytimeColorExtension );
+		float extension = (settings ?? SkySettings.Default).DaytimeColorExtension;
+		float begin = Math.Max( 0f, Climate.Hours( climate.SunriseBegin ) - extension );
 		float sunriseEnd = Climate.Hours( climate.SunriseEnd );
 		float sunsetBegin = Climate.Hours( climate.SunsetBegin );
-		float end = Math.Min( 23.99f, Climate.Hours( climate.SunsetEnd ) + DaytimeColorExtension );
+		float end = Math.Min( 23.99f, Climate.Hours( climate.SunsetEnd ) + extension );
 
 		if ( hour >= begin && hour <= sunriseEnd )
 		{
@@ -69,9 +72,18 @@ public sealed class SkyState
 	}
 
 	/// <param name="daysPassed">GameDaysPassed (1 on a new game), which turns the stars and moves and phases the moons.</param>
-	public static SkyState At( Weather weather, Climate climate, float hour, int daysPassed = 1 )
+	/// <param name="gameSettings">The plugin's game settings (<see cref="GameSettings.ReadFloats"/>): the sky's are read from
+	/// them, the game's defaults standing in for those it doesn't set; null for the defaults alone.</param>
+	public static SkyState At( Weather weather, Climate climate, float hour, int daysPassed = 1, IReadOnlyDictionary<string, float> gameSettings = null ) =>
+		At( weather, climate, hour, daysPassed, SkySettings.From( gameSettings ) );
+
+	public static SkyState At( Weather weather, Climate climate, float hour, int daysPassed, SkySettings settings )
 	{
-		var (sunrise, day, sunset, night) = TimeWeights( climate, hour );
+		settings ??= SkySettings.Default;
+		float DaytimeColorExtension = settings.DaytimeColorExtension, SunAlphaTransTime = settings.SunAlphaTransTime;
+		float SunXExtreme = settings.SunXExtreme, SunYExtreme = settings.SunYExtreme, SunZExtreme = settings.SunZExtreme;
+		float StarsRotateDays = settings.StarsRotateDays;
+		var (sunrise, day, sunset, night) = TimeWeights( climate, hour, settings );
 		var colors = new Vector3[Weather.ColorTypes];
 		for ( int t = 0; t < colors.Length; t++ )
 		{
@@ -124,13 +136,13 @@ public sealed class SkyState
 			: fadeOut <= hour && hour <= fadeIn ? 0
 			: fadeIn < hour && hour < colorsEnd ? (hour - fadeIn) / (colorsEnd - fadeIn)
 			: 1;
-		// They turn about fStarsRotateXAxis/Y/Z (0, 0, 1) once every fStarsRotateDays (4) days
+		// They turn about fStarsRotateXAxis/Y/Z (unitised) once every fStarsRotateDays days
 		float elapsed = daysPassed + hour / 24f;
 		float starsAngle = (float)(elapsed % StarsRotateDays * Math.Tau / StarsRotateDays);
 
 		var moons = new List<MoonState>();
-		if ( (climate.Moons & 0x80) != 0 ) moons.Add( MoonState.At( Moon.Masser, climate, hour, daysPassed, stars ) );
-		if ( (climate.Moons & 0x40) != 0 ) moons.Add( MoonState.At( Moon.Secunda, climate, hour, daysPassed, stars ) );
+		if ( (climate.Moons & 0x80) != 0 ) moons.Add( MoonState.At( settings.Masser, climate, hour, daysPassed, stars ) );
+		if ( (climate.Moons & 0x40) != 0 ) moons.Add( MoonState.At( settings.Secunda, climate, hour, daysPassed, stars ) );
 
 		return new SkyState
 		{
@@ -144,6 +156,7 @@ public sealed class SkyState
 			SunAlpha = sunAlpha,
 			StarsAlpha = stars,
 			StarsAngle = starsAngle,
+			StarsAxis = settings.StarsAxis,
 			Moons = moons,
 		};
 	}
@@ -153,6 +166,16 @@ public sealed class SkyState
 	{
 		float c = MathF.Cos( angle ), s = MathF.Sin( angle );
 		return new Vector3( c * v.X + s * v.Y, -s * v.X + c * v.Y, v.Z );
+	}
+
+	/// <summary>
+	/// A rotation about a unit axis as NiMatrix3::MakeRotation builds it (MakeRotation(a, 0, 0, 1) is MakeZRotation(a)),
+	/// applied to a column vector.
+	/// </summary>
+	public static Vector3 Rotate( Vector3 v, float angle, Vector3 axis )
+	{
+		float c = MathF.Cos( angle ), s = MathF.Sin( angle );
+		return v * c + Vector3.Cross( v, axis ) * s + axis * (Vector3.Dot( axis, v ) * (1 - c));
 	}
 
 	/// <summary>A rotation about X as NiMatrix3::MakeXRotation builds it (rows (1, 0, 0), (0, c, s), (0, −s, c)).</summary>
@@ -167,8 +190,59 @@ public sealed class SkyState
 }
 
 /// <summary>
+/// The sky's game settings (Sky.cpp, Sun.cpp, Stars.cpp): the plugin's GMSTs where it sets them, else the game's defaults.
+/// Oblivion.esm sets several (fDaytimeColorExtension 1, fSunAlphaTransTime 0.5, fStarsRotateDays 1.9793, a tilted star axis,
+/// the moons' fade angles and Masser's size).
+/// </summary>
+public sealed record SkySettings
+{
+	public float DaytimeColorExtension { get; init; } = SkyState.DaytimeColorExtension;
+	public float SunAlphaTransTime { get; init; } = SkyState.SunAlphaTransTime;
+	public float SunXExtreme { get; init; } = SkyState.SunXExtreme;
+	public float SunYExtreme { get; init; } = SkyState.SunYExtreme;
+	public float SunZExtreme { get; init; } = SkyState.SunZExtreme;
+	public float StarsRotateDays { get; init; } = SkyState.StarsRotateDays;
+	/// <summary>fStarsRotateXAxis/Y/Z, unitised as Stars::Update does.</summary>
+	public Vector3 StarsAxis { get; init; } = Vector3.UnitZ;
+	public Moon Masser { get; init; } = Moon.Masser;
+	public Moon Secunda { get; init; } = Moon.Secunda;
+
+	public static readonly SkySettings Default = new();
+
+	public static SkySettings From( IReadOnlyDictionary<string, float> settings )
+	{
+		if ( settings is null || settings.Count == 0 ) return Default;
+		float Get( string name, float fallback ) => settings.TryGetValue( name, out var v ) ? v : fallback;
+		Moon MoonOf( Moon d ) => d with
+		{
+			AngleFadeStart = Get( $"f{d.Name}AngleFadeStart", d.AngleFadeStart ),
+			AngleFadeEnd = Get( $"f{d.Name}AngleFadeEnd", d.AngleFadeEnd ),
+			AngleShadowEarlyFade = Get( $"f{d.Name}AngleShadowEarlyFade", d.AngleShadowEarlyFade ),
+			Speed = Get( $"f{d.Name}Speed", d.Speed ),
+			ZOffset = Get( $"f{d.Name}ZOffset", d.ZOffset ),
+			Size = (int)Get( $"i{d.Name}Size", d.Size ),
+		};
+		var axis = new Vector3( Get( "fStarsRotateXAxis", 0 ), Get( "fStarsRotateYAxis", 0 ), Get( "fStarsRotateZAxis", 1 ) );
+		return new SkySettings
+		{
+			DaytimeColorExtension = Get( "fDaytimeColorExtension", SkyState.DaytimeColorExtension ),
+			SunAlphaTransTime = Get( "fSunAlphaTransTime", SkyState.SunAlphaTransTime ),
+			SunXExtreme = Get( "fSunXExtreme", SkyState.SunXExtreme ),
+			SunYExtreme = Get( "fSunYExtreme", SkyState.SunYExtreme ),
+			SunZExtreme = Get( "fSunZExtreme", SkyState.SunZExtreme ),
+			StarsRotateDays = Get( "fStarsRotateDays", SkyState.StarsRotateDays ),
+			// NiPoint3::Unitize leaves a zero vector as it is; a zero axis would turn nothing
+			StarsAxis = axis.LengthSquared() > 0 ? Vector3.Normalize( axis ) : axis,
+			Masser = MoonOf( Moon.Masser ),
+			Secunda = MoonOf( Moon.Secunda ),
+		};
+	}
+}
+
+/// <summary>
 /// One of the moons' game settings (Sky.cpp: fMasserAngleFadeStart and the rest; the moon quad's half-size is iMasserSize /
-/// iSecundaSize, 512 sky units out).
+/// iSecundaSize, 512 sky units out). <see cref="Masser"/> and <see cref="Secunda"/> hold the game's defaults; the plugin's
+/// values come through <see cref="SkySettings.From"/>.
 /// </summary>
 public sealed record Moon( string Name, float AngleFadeStart, float AngleFadeEnd, float AngleShadowEarlyFade, float Speed, float ZOffset, int Size )
 {

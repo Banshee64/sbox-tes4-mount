@@ -87,7 +87,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		{
 			_stateHour = hour;
 			_stateDays = daysPassed;
-			var state = SkyState.At( _weather, _climate, hour, daysPassed );
+			var state = SkyState.At( _weather, _climate, hour, daysPassed, OblivionActors.Settings );
 			LiveState = state;
 			if ( _sun.Components.Get<DirectionalLight>() is { } light ) OblivionSky.ApplySun( light, state, _weather );
 			if ( _ambient.Components.Get<AmbientLight>() is { } ambient ) ambient.Color = OblivionSky.AmbientOf( state );
@@ -117,7 +117,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 			_bakeDays = daysPassed;
 			var weather = _weather;
 			var climate = _climate;
-			var state = SkyState.At( weather, climate, hour, daysPassed );
+			var state = SkyState.At( weather, climate, hour, daysPassed, OblivionActors.Settings );
 			_bake = System.Threading.Tasks.Task.Run( () => OblivionSky.Bake( mount, weather, climate, state ) );
 		}
 	}
