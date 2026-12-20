@@ -3,6 +3,8 @@
 Mounts **Oblivion (classic, Steam app 22330)** in s&box, reading `Oblivion.esm` and the vanilla BSAs straight from the install.
 Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope.
 
+> **Disclaimer:** this project was written with heavy AI assistance (Anthropic's Claude, through Claude Code). The code has been tested in game and checked against the game's data and the decompilation, but review it as you would any AI-assisted code.
+
 | What we want | What works now |
 |---|---|
 | Models and textures | Close to complete |
