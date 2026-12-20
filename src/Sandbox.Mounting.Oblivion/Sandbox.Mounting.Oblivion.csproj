@@ -54,8 +54,11 @@
     </PropertyGroup>
     <Error Condition="!Exists('$(SboxDir)/mounts')" Text="s&amp;box not found at $(SboxDir); pass -p:SboxDir=/path/to/sbox" />
     <MakeDir Directories="$(DeployDir)" />
-    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(DeployDir)" />
-    <Copy SourceFiles="$(OutputPath)$(AssemblyName).pdb" DestinationFolder="$(DeployDir)" Condition="Exists('$(OutputPath)$(AssemblyName).pdb')" />
+    <!--
+      The shaders go first and the assembly last: if cooking fails, the install keeps the assembly it had (which goes with
+      the shaders it had) rather than a new assembly over shaders that didn't cook. (The cooker decides itself what is up to
+      date, so an existing .shader_c is taken as current.)
+    -->
     <Copy SourceFiles="@(MountAsset)" DestinationFiles="@(MountAsset->'$(DeployAssetsDir)/%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
 
     <Exec Command="&quot;$(DotnetHost)&quot; &quot;$(SboxManagedDir)/ShaderCompiler.dll&quot; -slang -assets &quot;$(DeployAssetsDir)&quot; &gt; &quot;$(ShaderCookLog)&quot; 2&gt;&amp;1" WorkingDirectory="$(SboxDir)" IgnoreExitCode="true">
@@ -68,6 +71,8 @@
       <UncookedShader Include="@(DeployedShader)" Condition="!Exists('%(DeployedShader.FullPath)_c')" />
     </ItemGroup>
     <Error Condition="'@(UncookedShader)' != ''" Text="ShaderCompiler wrote no .shader_c for @(UncookedShader->'%(Filename)%(Extension)', ', '); its log is $(ShaderCookLog)" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).dll" DestinationFolder="$(DeployDir)" />
+    <Copy SourceFiles="$(OutputPath)$(AssemblyName).pdb" DestinationFolder="$(DeployDir)" Condition="Exists('$(OutputPath)$(AssemblyName).pdb')" />
     <Message Importance="high" Text="Deployed $(AssemblyName).dll to $(DeployDir) and cooked @(DeployedShader->Count()) shaders" />
   </Target>
 
