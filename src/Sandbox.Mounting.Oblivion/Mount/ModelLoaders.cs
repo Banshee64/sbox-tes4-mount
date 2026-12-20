@@ -126,6 +126,7 @@ abstract class PreparedModelLoader : ResourceLoader<OblivionMount>
 	{
 		var mount = Host;
 		if ( mount is null ) return null;
+		ThreadCheck.MainOnly( "model Load" );
 		var prepared = Prepare( mount );
 		return prepared is null ? null : CellObjects.BuildForBrowsing( mount, prepared, Path );
 	}
@@ -190,6 +191,7 @@ abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 		if ( _built is not null ) return _built;
 		var mount = Host;
 		if ( mount is null ) return null;
+		ThreadCheck.MainOnly( "actor BuildNow" );
 		var actor = Preparing( mount ).GetAwaiter().GetResult();
 		return actor is null ? null : _built ??= ActorModels.Build( mount, actor, Path );
 	}
@@ -527,6 +529,9 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 				// sandbox's own NPCs); the brain (OblivionCreatureNpc) is attached at runtime by the watcher
 				root.Tags.Add( OblivionCreatureNpc.Tag );
 				body.MotionEnabled = false;
+				// the NPC framework lets the body simulate when it thinks it's off the ground (often on bumpy terrain):
+				// with yaw free, ground friction spun it. Navigation turns it by setting its rotation, which locks allow
+				body.Locking = new PhysicsLock { Pitch = true, Yaw = true, Roll = true };
 				float walk = movement.CreatureWalk( creature.Speed ) * OblivionUnits.Scale;
 				float run = movement.Run( movement.CreatureWalk( creature.Speed ), creature.Combat ) * OblivionUnits.Scale;
 				var agent = root.AddComponent<NavMeshAgent>();

@@ -194,6 +194,7 @@ public sealed class OblivionMount : BaseGameMount
 	/// <summary>A texture uploaded from the archives, created once (main thread).</summary>
 	internal Texture GetTexture( string path )
 	{
+		ThreadCheck.MainOnly( "GetTexture" );
 		lock ( _textures )
 		{
 			if ( _textures.TryGetValue( path, out var existing ) )
@@ -442,5 +443,9 @@ public sealed class OblivionMount : BaseGameMount
 /// <summary>A DDS texture from the archives, for browsing mounted content.</summary>
 internal sealed class DdsTextureLoader( string archivePath ) : ResourceLoader<OblivionMount>
 {
-	protected override object Load() => OblivionMount.CreateTexture( Host.ReadDds( archivePath ), archivePath );
+	protected override object Load()
+	{
+		ThreadCheck.MainOnly( "texture Load" );
+		return OblivionMount.CreateTexture( Host.ReadDds( archivePath ), archivePath );
+	}
 }

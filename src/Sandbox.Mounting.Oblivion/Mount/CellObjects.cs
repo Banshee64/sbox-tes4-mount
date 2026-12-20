@@ -545,6 +545,7 @@ static class CellObjects
 	/// <summary>A part's material: object.shader, or for a skinned part actor.shader (the engine's vertex path, which skins).</summary>
 	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part, bool skinned = false )
 	{
+		ThreadCheck.MainOnly( "GetMaterial" );
 		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}|{skinned}|{part.HairTint}|{part.HairLayer}|{part.FaceTint}";
 		if ( _materials.TryGetValue( key, out var existing ) )
 			return existing;
