@@ -144,6 +144,12 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 			if ( !_slots.TryGetValue( key, out var slot ) || slot.Navigable || !slot.Object.IsValid() || !slot.ObjectsDone ) continue;
 			slot.Navigable = true;
 			nav.RequestTilesGeneration( CellBounds( key ) );
+			// the cell's path grid, which creatures choose their wander points from
+			if ( _cells.TryGet( key.X, key.Y, out var entry ) )
+			{
+				var plugin = OblivionMount.Current.Master;
+				System.Threading.Tasks.Task.Run( () => PathGridStore.Load( key, PathGrid.Read( plugin, entry.TemporaryGroupOffset ) ) );
+			}
 			if ( _navTiles++ == 0 )
 				Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: building the navmesh around cell {key.X},{key.Y} (cells within {NavRadius} of each focus point)" );
 		}
@@ -174,6 +180,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		{
 			if ( _slots[key].Navigable && Scene.NavMesh.IsEnabled )
 				Scene.NavMesh.UnloadTiles( CellBounds( key ) );
+			PathGridStore.Unload( key );
 			_slots[key].Object?.Destroy();
 			_slots.Remove( key );
 		}
@@ -366,6 +373,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 
 	protected override void OnDestroy()
 	{
+		PathGridStore.Clear();
 		_distantObjects?.Destroy();
 		_distantTrees?.Destroy();
 		foreach ( var slot in _slots.Values )

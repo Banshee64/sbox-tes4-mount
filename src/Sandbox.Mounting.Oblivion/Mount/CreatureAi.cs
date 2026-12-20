@@ -46,8 +46,10 @@ sealed class OblivionCreatureNpc : BaseNpc
 {
 	public const string Tag = "oblivion_creature";
 
-	/// <summary>How far from where it started a wandering creature strays (s&amp;box units).</summary>
-	public float WanderRadius { get; set; } = 600;
+	/// <summary>How far from where it started a wandering creature strays (s&amp;box units, ~1,600 game units).</summary>
+	public float WanderRadius { get; set; } = 900;
+
+	Vector3 _home;
 
 	public override string Faction => "oblivion_creature";
 
@@ -57,6 +59,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 	protected override void OnStart()
 	{
 		_sinceStart = 0;
+		_home = WorldPosition;
 		Renderer ??= GameObject.GetComponentInChildren<SkinnedModelRenderer>();
 		if ( GetComponent<NavigationLayer>() is { } navigation ) SetMovement( navigation );
 		// a map that has no navmesh of its own gets one (Tamriel's streamer builds tiles around loaded cells instead)
@@ -67,7 +70,8 @@ sealed class OblivionCreatureNpc : BaseNpc
 
 	protected override BaseSchedule SelectSchedule()
 	{
-		var wander = GetSchedule<WanderSchedule>();
+		var wander = GetSchedule<PathGridWanderSchedule>();
+		wander.Home = _home;
 		wander.Radius = WanderRadius;
 		return wander;
 	}
@@ -92,7 +96,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 		var closest = nav.IsEnabled ? nav.GetClosestPoint( WorldPosition, 200 ) : null;
 		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}': schedule {ActiveSchedule?.GetType().Name ?? "none"}, " +
 			$"navigating {agent?.IsNavigating}, target {agent?.TargetPosition}, speed {agent?.Velocity.WithZ( 0 ).Length:0.0}, max {agent?.MaxSpeed:0.0}, " +
-			$"navmesh {(nav.IsEnabled ? closest is { } c ? $"{c.Distance( WorldPosition ):0} away" : "none within 200" : "off")}, sequence {_sequence}" );
+			$"path grids {PathGridStore.Count} cells, navmesh {(nav.IsEnabled ? closest is { } c ? $"{c.Distance( WorldPosition ):0} away" : "none within 200" : "off")}, sequence {_sequence}" );
 	}
 
 	/// <summary>Idle, walk or run by how fast the agent is going, the walk and run played at the rate that matches it.</summary>
