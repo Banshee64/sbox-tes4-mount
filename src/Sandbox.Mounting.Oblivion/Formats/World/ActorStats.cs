@@ -10,8 +10,9 @@ public sealed record ActorStats( uint FormId, string EditorId, string Name, bool
 	int Aggression, int Confidence, int Energy, (uint Faction, int Rank)[] Factions, uint[] Packages,
 	CreatureRecord Creature = null, NpcStats Npc = null )
 {
-	public static ActorStats From( CreatureRecord c ) => c is null ? null : new ActorStats( c.FormId, c.EditorId, c.Name, true, c.Type, c.Level,
-		c.Health, 50, c.Speed, c.Personality, 50, c.Combat, c.Combat, c.Stealth,
+	/// <summary>A creature's, at its level for this player level (TESActorBaseData::GetLevel).</summary>
+	public static ActorStats From( CreatureRecord c, int playerLevel = 1 ) => c is null ? null : new ActorStats( c.FormId, c.EditorId, c.Name, true, c.Type,
+		c.LevelAt( playerLevel ), c.Health, c.Strength, c.Speed, c.Personality, c.Luck, c.Combat, c.Combat, c.Stealth,
 		c.Aggression, c.Confidence, c.Energy, c.Factions ?? [], c.Packages ?? [], c );
 
 	public static ActorStats From( NpcStats n ) => n is null ? null : new ActorStats( n.FormId, n.EditorId, n.Name, false, 0, n.Level,
