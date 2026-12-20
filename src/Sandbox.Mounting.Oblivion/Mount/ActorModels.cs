@@ -345,20 +345,28 @@ static class ActorModels
 	{
 		var builder = Model.Builder.WithName( resourceName );
 		Vector3 viewMin = new( float.MaxValue ), viewMax = new( float.MinValue );
+		// Oblivion's biped names with underscores (Bip01_L_Hand, Bip01_L_Finger01): the sandbox's finger poser knows that scheme
+		static string Bone( string name ) => name?.Replace( ' ', '_' );
 		foreach ( var bone in actor.Bones )
-			builder.AddBone( bone.Name, bone.Position, bone.Rotation, bone.Parent );
+			builder.AddBone( Bone( bone.Name ), bone.Position, bone.Rotation, Bone( bone.Parent ) );
 		// eyes and mouth on the head, facing the way the face does: the faceposer frames its close-up and handles by them
-		if ( actor.Eyes.Count == 2 && actor.Mouth is { } mouthAt && actor.Bones.FirstOrDefault( b => b.Name == "Bip01 Head" ) is { } head )
+		var headBone = actor.Bones.FirstOrDefault( b => b.Name == "Bip01 Head" );
+		if ( actor.Eyes.Count > 0 || actor.Mouth is not null )
+			_faceLog = $"{actor.Eyes.Count} eyes, mouth {actor.Mouth?.ToString() ?? "none"}, head bone {(headBone is null ? "missing" : headBone.Position.ToString())}";
+		if ( actor.Eyes.Count == 2 && actor.Mouth is { } mouthAt && headBone is { } head )
 		{
 			var eyesAt = (actor.Eyes[0] + actor.Eyes[1]) * 0.5f;
 			var facing = (eyesAt - head.Position).WithZ( 0 );
 			if ( facing.Length > 0.01f )
 			{
-				// model space, like the bones (the builder stores attachments as bones)
+				// relative to the bone (ModelAttachments: its model-space transform is the bone's, applied to this)
+				var headFrame = new Transform( head.Position, head.Rotation );
 				var rotation = Rotation.LookAt( facing.Normal, Vector3.Up );
-				builder.AddAttachment( "eyes", eyesAt, rotation, head.Name );
-				builder.AddAttachment( "mouth", mouthAt, rotation, head.Name );
-				_faceLog = $"eyes {eyesAt} mouth {mouthAt} facing {facing.Normal}";
+				var eyes = headFrame.ToLocal( new Transform( eyesAt, rotation ) );
+				var mouth = headFrame.ToLocal( new Transform( mouthAt, rotation ) );
+				builder.AddAttachment( "eyes", eyes.Position, eyes.Rotation, Bone( head.Name ) );
+				builder.AddAttachment( "mouth", mouth.Position, mouth.Rotation, Bone( head.Name ) );
+				_faceLog += $"; eyes at {eyesAt}, mouth at {mouthAt}, facing {facing.Normal}";
 			}
 		}
 		foreach ( var part in actor.Parts )
@@ -383,7 +391,7 @@ static class ActorModels
 			var surface = Surface.FindByName( "flesh" );
 			foreach ( var body in actor.Bodies )
 			{
-				var output = builder.AddBody( Math.Max( body.Mass, 0.5f ), surface, body.Bone ).SetBindPose( body.Pose );
+				var output = builder.AddBody( Math.Max( body.Mass, 0.5f ), surface, Bone( body.Bone ) ).SetBindPose( body.Pose );
 				foreach ( var capsule in body.Capsules ) output.AddCapsule( capsule );
 				foreach ( var sphere in body.Spheres ) output.AddSphere( sphere );
 				foreach ( var (half, at) in body.Boxes ) output.AddBox( half, at );
@@ -410,7 +418,7 @@ static class ActorModels
 		}
 		var model = builder.Create();
 		if ( _faceLog is not null && _loggedFaces.Add( resourceName ) )
-			Log( $"{resourceName}: face attachments {_faceLog}; read back eyes {model.Attachments.GetTransform( "eyes" )?.Position}, mouth {model.Attachments.GetTransform( "mouth" )?.Position}" );
+			Log( $"{resourceName}: face {_faceLog}; attachments read back: eyes {model.Attachments.GetTransform( "eyes" )?.Position.ToString() ?? "none"}, mouth {model.Attachments.GetTransform( "mouth" )?.Position.ToString() ?? "none"} ({model.Attachments.Count} in all)" );
 		_faceLog = null;
 		return model;
 	}
