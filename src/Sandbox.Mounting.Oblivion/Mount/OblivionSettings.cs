@@ -145,10 +145,17 @@ static class MenuBarBridge
 	static int _built;
 
 	/// <summary>The game's IMenuBarEvent: an interface some component in the scene implements (the sandbox's GameManager does).</summary>
+	/// Found on a scene component when there is one, else among the loaded assemblies (the newest, after a hotload).
 	static Type FindInterface( Scene scene ) =>
 		scene.GetAllComponents<Component>()
 			.SelectMany( c => c.GetType().GetInterfaces() )
-			.FirstOrDefault( i => i.Name == InterfaceName && i.GetMethod( "PopulateMenuBar" ) is { } m && m.GetParameters().Length == 1 );
+			.FirstOrDefault( IsMenuBarEvent )
+		?? AppDomain.CurrentDomain.GetAssemblies().Reverse()
+			.SelectMany( a => { try { return a.GetExportedTypes(); } catch { return Type.EmptyTypes; } } )
+			.FirstOrDefault( IsMenuBarEvent );
+
+	static bool IsMenuBarEvent( Type i ) =>
+		i.IsInterface && i.Name == InterfaceName && i.GetMethod( "PopulateMenuBar" ) is { } m && m.GetParameters().Length == 1;
 
 	/// <summary>The listener type for the scene's game, made once per game assembly (a hotload brings a new interface); null if the game has no settings bar.</summary>
 	public static Type ListenerFor( Scene scene )
