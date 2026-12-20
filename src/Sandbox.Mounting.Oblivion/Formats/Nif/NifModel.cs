@@ -33,6 +33,14 @@ public sealed class NifMeshPart
 	public bool TwoSided;
 	/// <summary>Depth is written (NiZBufferProperty's write bit; Gamebryo's default when there is none).</summary>
 	public bool DepthWrite = true;
+
+	/// <summary>The names of the nodes above this part, root first (for attaching a rigid part to a skeleton's bone).</summary>
+	public string[] Ancestors = [];
+
+	/// <summary>For a skinned part, the bones it's bound to (node names); positions and normals are then in the bind pose.</summary>
+	public string[] Bones;
+	/// <summary>Per vertex, up to four (index into <see cref="Bones"/>, weight) with weights summing to 1.</summary>
+	public (byte Bone, float Weight)[][] Influences;
 }
 
 /// <summary>Collision for a model, in model space (game units): triangle meshes and convex pieces.</summary>
@@ -63,9 +71,14 @@ public sealed class NifModel
 	/// <summary>Havok layers that don't block: water, triggers, non-collidable, cloud traps, portals and the like.</summary>
 	static bool Solid( byte layer ) => layer is not (11 or 12 or 15 or 16 or 18 or 19 or 24 or 25 or 26 or 27);
 
-	public static NifModel Build( NifFile nif )
+	/// <summary>
+	/// Flattens a NIF. Skinned shapes are posed by their bones (Σ weight × bone world × bone's skin transform × vertex, as
+	/// Gamebryo skins), the bone worlds taken from <paramref name="skeleton"/> by node name where given (the skeleton a
+	/// creature or character part is attached to), else from the file's own nodes.
+	/// </summary>
+	public static NifModel Build( NifFile nif, IReadOnlyDictionary<string, Transform> skeleton = null )
 	{
-		var model = new NifModel();
+		var model = new NifModel { _skeleton = skeleton };
 		var byIndex = new Dictionary<int, NifBlock>();
 		foreach ( var block in nif.Blocks )
 			byIndex[block.Index] = block;
@@ -76,11 +89,49 @@ public sealed class NifModel
 			foreach ( int child in node.Children )
 				children.Add( child );
 		foreach ( var root in nif.Blocks.OfType<NifAVObject>().Where( b => !children.Contains( b.Index ) ).Take( 1 ) )
-			model.Walk( byIndex, root, Transform.Identity, new Dictionary<string, NifProperty>(), 0, isRoot: true );
+		{
+			model._worlds = NodeWorlds( byIndex, root );
+			model.Walk( byIndex, root, Transform.Identity, new Dictionary<string, NifProperty>(), 0, isRoot: true, [] );
+		}
 		return model;
 	}
 
-	void Walk( Dictionary<int, NifBlock> blocks, NifAVObject obj, Transform parent, Dictionary<string, NifProperty> inherited, int depth, bool isRoot )
+	IReadOnlyDictionary<string, Transform> _skeleton;
+	Dictionary<int, Transform> _worlds = new();
+
+	/// <summary>Every node's transform in the file's root space, by block index.</summary>
+	public static Dictionary<int, Transform> NodeWorlds( Dictionary<int, NifBlock> blocks, NifAVObject root )
+	{
+		var worlds = new Dictionary<int, Transform>();
+		void Visit( NifAVObject obj, Transform parent, int depth )
+		{
+			if ( depth > 64 || worlds.ContainsKey( obj.Index ) ) return;
+			var world = parent * new Transform( obj.Translation, obj.Rotation, obj.Scale );
+			worlds[obj.Index] = world;
+			if ( obj is NifNode node )
+				foreach ( int child in node.Children )
+					if ( blocks.TryGetValue( child, out var next ) && next is NifAVObject av )
+						Visit( av, world, depth + 1 );
+		}
+		Visit( root, Transform.Identity, 0 );
+		return worlds;
+	}
+
+	/// <summary>A NIF's nodes by name, in its root space (a skeleton's bind pose).</summary>
+	public static Dictionary<string, Transform> NamedNodeWorlds( NifFile nif )
+	{
+		var byIndex = nif.Blocks.ToDictionary( b => b.Index );
+		var children = new HashSet<int>( nif.Blocks.OfType<NifNode>().SelectMany( n => n.Children ) );
+		var result = new Dictionary<string, Transform>( StringComparer.OrdinalIgnoreCase );
+		if ( nif.Blocks.OfType<NifAVObject>().FirstOrDefault( b => !children.Contains( b.Index ) ) is not { } root )
+			return result;
+		foreach ( var (index, world) in NodeWorlds( byIndex, root ) )
+			if ( byIndex[index] is NifNode { Name: { Length: > 0 } name } )
+				result.TryAdd( name, world );
+		return result;
+	}
+
+	void Walk( Dictionary<int, NifBlock> blocks, NifAVObject obj, Transform parent, Dictionary<string, NifProperty> inherited, int depth, bool isRoot, string[] ancestors )
 	{
 		if ( depth > 64 || string.Equals( obj.Name, "EditorMarker", StringComparison.OrdinalIgnoreCase ) )
 			return;
@@ -114,11 +165,58 @@ public sealed class NifModel
 			case NifNode node:
 				foreach ( int child in node.Children )
 					if ( blocks.TryGetValue( child, out var next ) && next is NifAVObject av )
-						Walk( blocks, av, world, properties, depth + 1, false );
+						Walk( blocks, av, world, properties, depth + 1, false, [.. ancestors, node.Name ?? ""] );
 				break;
 			case NifGeometry geometry when blocks.TryGetValue( geometry.DataRef, out var d ) && d is NifGeometryData data:
 				AddPart( blocks, geometry, data, world, properties );
+				if ( Parts.Count > 0 && Parts[^1].Name == geometry.Name ) Parts[^1].Ancestors = ancestors;
 				break;
+		}
+	}
+
+	/// <summary>Poses a skinned part's vertices by its bones and keeps each vertex's four strongest influences.</summary>
+	void Skin( NifMeshPart part, Dictionary<int, NifBlock> blocks, NifSkinInstance skin, NifSkinData skinData, NifGeometryData data )
+	{
+		int bones = skin.Bones.Length, count = data.Vertices.Length;
+		part.Bones = new string[bones];
+		var transforms = new Transform[bones];
+		for ( int i = 0; i < bones; i++ )
+		{
+			var node = blocks.GetValueOrDefault( skin.Bones[i] ) as NifAVObject;
+			part.Bones[i] = node?.Name ?? $"bone{i}";
+			var boneWorld = _skeleton is not null && node?.Name is { } name && _skeleton.TryGetValue( name, out var fromSkeleton )
+				? fromSkeleton
+				: node is not null && _worlds.TryGetValue( node.Index, out var own ) ? own : Transform.Identity;
+			var bind = skinData.Bones[i].Transform;
+			transforms[i] = boneWorld * new Transform( bind.Translation, bind.Rotation, bind.Scale );
+		}
+
+		var lists = new List<(byte, float)>[count];
+		for ( int b = 0; b < bones; b++ )
+			foreach ( var (vertex, weight) in skinData.Bones[b].Weights )
+				if ( vertex < count && weight > 0 )
+					(lists[vertex] ??= new()).Add( ((byte)b, weight) );
+
+		part.Influences = new (byte, float)[count][];
+		bool normals = data.Normals.Length == count;
+		for ( int v = 0; v < count; v++ )
+		{
+			var list = lists[v];
+			if ( list is null || list.Count == 0 ) { part.Influences[v] = [(0, 1f)]; continue; }
+			var all = list;
+			Vector3 position = default, normal = default;
+			float total = 0;
+			foreach ( var (b, w) in all ) total += w;
+			foreach ( var (b, w) in all )
+			{
+				position += transforms[b].Point( data.Vertices[v] ) * (w / total);
+				if ( normals ) normal += transforms[b].Direction( data.Normals[v] ) * (w / total);
+			}
+			part.Positions[v] = position;
+			if ( normals && normal.LengthSquared() > 0 ) part.Normals[v] = Vector3.Normalize( normal );
+			var top = list.OrderByDescending( x => x.Item2 ).Take( 4 ).ToArray();
+			float sum = top.Sum( x => x.Item2 );
+			part.Influences[v] = top.Select( x => (x.Item1, x.Item2 / sum) ).ToArray();
 		}
 	}
 
@@ -136,6 +234,9 @@ public sealed class NifModel
 			Colors = data.Colors,
 			Indices = data.Indices,
 		};
+		if ( blocks.GetValueOrDefault( geometry.SkinInstanceRef ) is NifSkinInstance skin && blocks.GetValueOrDefault( skin.DataRef ) is NifSkinData skinData
+			&& skinData.Bones.Length == skin.Bones.Length && skin.Bones.Length is > 0 and <= 255 )
+			Skin( part, blocks, skin, skinData, data );
 
 		if ( properties.GetValueOrDefault( "NiTexturingProperty" ) is NifTexturing texturing )
 		{
@@ -252,6 +353,15 @@ public sealed class NifModel
 			R[6] * v.X + R[7] * v.Y + R[8] * v.Z );
 
 		public Vector3 Point( Vector3 p ) => Direction( p * Scale ) + Translation;
+
+		/// <summary>The inverse, for a rotation that is orthonormal.</summary>
+		public Transform Inverse()
+		{
+			var r = new[] { R[0], R[3], R[6], R[1], R[4], R[7], R[2], R[5], R[8] };
+			var inverse = new Transform( Vector3.Zero, r, 1 / Scale );
+			var t = inverse.Direction( Translation ) / Scale;
+			return new Transform( -t, r, 1 / Scale );
+		}
 
 		public float Determinant => R[0] * (R[4] * R[8] - R[5] * R[7]) - R[1] * (R[3] * R[8] - R[5] * R[6]) + R[2] * (R[3] * R[7] - R[4] * R[6]);
 

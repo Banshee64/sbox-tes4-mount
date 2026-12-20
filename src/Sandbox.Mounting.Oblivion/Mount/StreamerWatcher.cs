@@ -61,6 +61,8 @@ static class StreamerWatcher
 				if ( scene is null || !scene.IsValid() || scene.IsEditor )
 					continue;
 
+				StartIdles( scene );
+
 				var world = FindWorldRoot( scene );
 				if ( world is null )
 					continue;
@@ -94,6 +96,23 @@ static class StreamerWatcher
 	}
 
 	static Scene _lastActive;
+
+	/// <summary>Oblivion creatures and characters spawned with no sequence playing loop their idle, as the game's actors do.</summary>
+	static void StartIdles( Scene scene )
+	{
+		foreach ( var renderer in scene.GetAllComponents<SkinnedModelRenderer>() )
+		{
+			var path = renderer.Model?.ResourcePath;
+			if ( path is null || !path.Contains( "oblivion", StringComparison.OrdinalIgnoreCase )
+				|| !(path.Contains( "/creatures/", StringComparison.OrdinalIgnoreCase ) || path.Contains( "/npcs/", StringComparison.OrdinalIgnoreCase )) )
+				continue;
+			if ( !string.IsNullOrEmpty( renderer.Sequence.Name ) )
+				continue;
+			renderer.UseAnimGraph = false;
+			renderer.Sequence.Name = "idle";
+			renderer.Sequence.Looping = true;
+		}
+	}
 
 	/// <summary>
 	/// Every live scene. The public Scene.All doesn't include loaded game scenes, so this reads the engine's own list

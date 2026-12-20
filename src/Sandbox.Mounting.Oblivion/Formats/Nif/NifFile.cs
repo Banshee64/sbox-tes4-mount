@@ -42,6 +42,25 @@ public sealed class NifFile
 
 	public T Get<T>( int index ) where T : NifBlock => index >= 0 && index < Blocks.Count ? Blocks[index] as T : null;
 
+	/// <summary>The root's "Prn" string extra data: the skeleton node a rigid actor part attaches under (BipedAnim::AttachToParent).</summary>
+	public string ParentBone
+	{
+		get
+		{
+			var children = new HashSet<int>();
+			foreach ( var b in Blocks ) if ( b is NifNode n ) foreach ( int c in n.Children ) children.Add( c );
+			foreach ( var b in Blocks )
+			{
+				if ( b is not NifAVObject root || children.Contains( b.Index ) ) continue;
+				foreach ( int e in root.ExtraData )
+					if ( Get<NifExtraData>( e ) is { Name: "Prn" or "PRN" or "prn" } prn && !string.IsNullOrEmpty( prn.Value ) )
+						return prn.Value;
+				return null;
+			}
+			return null;
+		}
+	}
+
 	public static NifFile Read( ReadOnlySpan<byte> bytes )
 	{
 		var r = new Reader( bytes.ToArray() );
@@ -950,7 +969,7 @@ public sealed class NifFile
 	static void ReadObjectNet( Reader r, NifBlock block )
 	{
 		block.Name = r.String();
-		r.Refs(); // extra data
+		block.ExtraData = r.Refs();
 		r.I32(); // controller
 	}
 
@@ -1068,6 +1087,7 @@ public sealed class NifFile
 
 public class NifBlock
 {
+	public int[] ExtraData { get; internal set; } = [];
 	public int Index { get; internal set; }
 	public string Type { get; internal set; }
 	public string Name { get; internal set; }

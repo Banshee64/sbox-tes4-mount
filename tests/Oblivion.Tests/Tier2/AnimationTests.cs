@@ -103,4 +103,33 @@ public class AnimationTests( ITestOutputHelper output )
 			Assert.Equal( 1f, w[3], 5 ); // ends on the last
 		}
 	}
+
+	[SkippableFact]
+	public void SkinnedPartsPosedByTheirOwnBonesSitWhereTheyWereModelled()
+	{
+		OblivionData.Require();
+		var errors = new List<(string, float)>();
+		foreach ( var file in OblivionData.Archives.Files.Where( f => f.Path.EndsWith( ".nif", StringComparison.Ordinal )
+			&& (f.Path.StartsWith( "meshes/characters", StringComparison.Ordinal ) || f.Path.StartsWith( "meshes/creatures", StringComparison.Ordinal )) ) )
+		{
+			NifFile nif;
+			try { nif = NifFile.Read( OblivionData.Archives.Read( file.Path ) ); } catch ( InvalidDataException ) { continue; }
+			if ( !nif.Complete || !nif.Blocks.OfType<NifGeometry>().Any( g => g.SkinInstanceRef >= 0 ) ) continue;
+			var model = NifModel.Build( nif );
+			var byIndex = nif.Blocks.ToDictionary( b => b.Index );
+			var children = new HashSet<int>( nif.Blocks.OfType<NifNode>().SelectMany( n => n.Children ) );
+			var worlds = NifModel.NodeWorlds( byIndex, nif.Blocks.OfType<NifAVObject>().First( b => !children.Contains( b.Index ) ) );
+			foreach ( var shape in nif.Blocks.OfType<NifGeometry>().Where( g => g.SkinInstanceRef >= 0 ) )
+			{
+				var part = model.Parts.FirstOrDefault( p => p.Name == shape.Name && p.Bones is not null );
+				var data = nif.Get<NifGeometryData>( shape.DataRef );
+				if ( part is null || data is null || !worlds.TryGetValue( shape.Index, out var world ) ) continue;
+				var d = data.Vertices.Select( ( v, i ) => System.Numerics.Vector3.Distance( world.Point( v ), part.Positions[i] ) ).OrderBy( x => x ).ToArray();
+				errors.Add( ($"{file.Path}/{shape.Name}", d[d.Length / 2]) );
+			}
+		}
+		foreach ( var (name, e) in errors.OrderByDescending( x => x.Item2 ).Take( 12 ) ) output.WriteLine( $"{e,10:F3}  {name}" );
+		output.WriteLine( $"{errors.Count} skinned parts, {errors.Count( e => e.Item2 < 0.5f )} within 0.5 units at the median vertex" );
+		Assert.True( errors.Count( e => e.Item2 < 0.5f ) >= errors.Count * 9 / 10 );
+	}
 }

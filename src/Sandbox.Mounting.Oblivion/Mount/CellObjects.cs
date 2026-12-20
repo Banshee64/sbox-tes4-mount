@@ -321,7 +321,7 @@ static class CellObjects
 		}
 	}
 
-	static PreparedModel.Part PreparePart( OblivionMount mount, NifMeshPart part )
+	internal static PreparedModel.Part PreparePart( OblivionMount mount, NifMeshPart part )
 	{
 		int count = part.Positions.Length;
 		var tangents = Tangents( part );
@@ -537,7 +537,7 @@ static class CellObjects
 		return material;
 	}
 
-	static Material GetMaterial( OblivionMount mount, PreparedModel.Part part )
+	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part )
 	{
 		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}";
 		if ( _materials.TryGetValue( key, out var existing ) )

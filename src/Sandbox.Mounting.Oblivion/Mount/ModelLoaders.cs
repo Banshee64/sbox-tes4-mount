@@ -46,7 +46,39 @@ static class ModelResources
 			context.Add( ResourceType.Model, "trees/" + tree.EditorId.ToLowerInvariant(), new TreeModelLoader( tree ) );
 			count++;
 		}
+		foreach ( var creature in Creatures.Read( mount.Master ).Values )
+		{
+			if ( string.IsNullOrEmpty( creature.EditorId ) || creature.Parts.Length == 0 || !mount.Archives.TryGet( creature.Skeleton, out _ ) )
+				continue;
+			context.Add( ResourceType.Model, "creatures/" + creature.EditorId.ToLowerInvariant(), new CreatureModelLoader( creature ) );
+			count++;
+		}
 		return count;
+	}
+
+	/// <summary>
+	/// An actor's animations as the game loads them (BuildKFFileList, Animation::AddSpecialAnimations): every .kf directly in
+	/// the skeleton's folder, then special ones, each replacing the one of its name before the first '_'. Named by file,
+	/// idle first.
+	/// </summary>
+	public static List<(string Name, string Path)> Animations( OblivionMount mount, string folder, IEnumerable<string> special )
+	{
+		var byName = new Dictionary<string, string>( StringComparer.OrdinalIgnoreCase );
+		var slashed = folder.Replace( '\\', '/' ).TrimEnd( '/' );
+		foreach ( var file in mount.Archives.Under( slashed ) )
+		{
+			var rest = file.Path[(slashed.Length + 1)..];
+			if ( rest.Contains( '/' ) || !rest.EndsWith( ".kf", StringComparison.Ordinal ) ) continue;
+			byName[rest[..^3]] = file.Path;
+		}
+		foreach ( var path in special )
+		{
+			if ( !mount.Archives.TryGet( path, out _ ) ) continue;
+			var name = System.IO.Path.GetFileNameWithoutExtension( path.Replace( '\\', '/' ) );
+			int cut = name.IndexOf( '_' );
+			byName[cut > 0 ? name[..cut] : name] = path;
+		}
+		return byName.OrderBy( p => p.Key == "idle" ? 0 : 1 ).ThenBy( p => p.Key ).Select( p => (p.Key, p.Value) ).ToList();
 	}
 }
 
@@ -84,4 +116,40 @@ sealed class NifModelLoader( string archivePath ) : PreparedModelLoader
 sealed class TreeModelLoader( TreeRecord tree ) : PreparedModelLoader
 {
 	protected override PreparedModel Prepare( OblivionMount mount ) => CellObjects.PrepareTreeForBrowsing( mount, tree );
+}
+
+/// <summary>Builds a prepared actor on the main thread from one decoded on a worker thread.</summary>
+abstract class ActorModelLoader : ResourceLoader<OblivionMount>
+{
+	protected abstract PreparedActor Prepare( OblivionMount mount );
+
+	PreparedActor TryPrepare( OblivionMount mount )
+	{
+		try { return Prepare( mount ); }
+		catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {Path}: {e.Message}" ); return null; }
+	}
+
+	protected override object Load()
+	{
+		var mount = Host;
+		return mount is null || TryPrepare( mount ) is not { } actor ? null : ActorModels.Build( mount, actor, Path );
+	}
+
+	protected override async Task<object> LoadAsync()
+	{
+		var mount = Host;
+		if ( mount is null ) return null;
+		var actor = await Task.Run( () => TryPrepare( mount ) );
+		if ( actor is null ) return null;
+		await GameTask.MainThread();
+		return ActorModels.Build( mount, actor, Path );
+	}
+}
+
+/// <summary>A creature: its skeleton, NIFZ parts and animations, looping idle when spawned.</summary>
+sealed class CreatureModelLoader( CreatureRecord creature ) : ActorModelLoader
+{
+	protected override PreparedActor Prepare( OblivionMount mount ) => ActorModels.Prepare( mount, creature.EditorId, creature.Skeleton,
+		creature.Parts.Select( p => new ActorModels.PartSource( p ) ),
+		ModelResources.Animations( mount, creature.Folder, creature.SpecialAnimations ) );
 }
