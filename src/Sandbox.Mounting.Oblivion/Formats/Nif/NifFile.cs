@@ -273,7 +273,8 @@ public sealed class NifFile
 			{
 				var block = new NifExtraData { Type = type };
 				block.Name = r.String();
-				r.Skip( 24 ); // centre, half extents
+				block.Center = new System.Numerics.Vector3( r.F32(), r.F32(), r.F32() );
+				block.Extents = new System.Numerics.Vector3( r.F32(), r.F32(), r.F32() ); // half extents
 				return block;
 			}
 			case "NiTextKeyExtraData":
@@ -1224,6 +1225,9 @@ public sealed class NifExtraData : NifBlock
 	public string Value { get; internal set; }
 	public uint Integer { get; internal set; }
 	public byte[] Binary { get; internal set; }
+	/// <summary>BSBound: the box an actor's character controller is sized from (centre and half extents, game units).</summary>
+	public System.Numerics.Vector3 Center { get; internal set; }
+	public System.Numerics.Vector3 Extents { get; internal set; }
 }
 
 public sealed class NifVertexColorProperty : NifProperty

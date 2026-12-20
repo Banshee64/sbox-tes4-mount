@@ -487,6 +487,28 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 		return Create( loaded );
 	}
 
+	/// <summary>The controller shape the game gives this actor (game units, the actor's own frame).</summary>
+	ActorCollision Collision( CreatureRecord creature, Model loaded, float scale )
+	{
+		if ( creature is null ) return ActorCollision.Build( null, 1, 0, defaultShape: true );
+		(System.Numerics.Vector3, System.Numerics.Vector3)? bound = null;
+		try
+		{
+			var skeleton = global::Oblivion.Formats.Nif.NifFile.Read( Host.Archives.Read( creature.Skeleton ) );
+			if ( skeleton.Blocks.OfType<global::Oblivion.Formats.Nif.NifExtraData>().FirstOrDefault( b => b.Type == "BSBound" ) is { } b )
+				bound = (b.Center, b.Extents);
+		}
+		catch ( Exception ) { }
+		// without a BSBound the game uses the model's bounding radius
+		float boundRadius = loaded.Bounds.Size.Length * 0.5f / OblivionUnits.Scale * scale;
+		return ActorCollision.Build( bound, scale, boundRadius, false );
+	}
+
+	/// <summary>A point of the actor's frame (game units, facing +Y) on the prefab root: s&amp;box units, and turned to face
+	/// +X as the creature model is.</summary>
+	static Vector3 ToRoot( System.Numerics.Vector3 p, bool turned ) =>
+		(turned ? new Vector3( p.Y, -p.X, p.Z ) : new Vector3( p.X, p.Y, p.Z )) * OblivionUnits.Scale;
+
 	object Create( Model loaded )
 	{
 		if ( loaded is not { IsError: false } ) return null;
@@ -513,15 +535,20 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 				// Oblivion actors face +Y; navigation turns an NPC's +X along its path
 				renderer.LocalRotation = Rotation.FromYaw( -90 );
 			}
-			// the model's bounds are squared across (for the spawner), so a long animal (the rat and its tail) would get a
-			// capsule as wide as it is long: size it by height too
-			float radius = Math.Clamp( Math.Min( Math.Min( bounds.Size.x, bounds.Size.y ) * 0.35f, bounds.Size.z * 0.3f ), 4, 24 );
-			float height = Math.Max( bounds.Maxs.z, radius * 2 );
-			renderer.LocalPosition = Vector3.Up * Math.Max( -bounds.Mins.z, 0 );
-			var capsule = root.AddComponent<CapsuleCollider>();
-			capsule.Radius = radius;
-			capsule.Start = Vector3.Up * radius;
-			capsule.End = Vector3.Up * Math.Max( height - radius, radius );
+			// the game's character controller shape (bhkCharacterController): characters the default capsule, creatures
+			// the one built from their skeleton's BSBound; the root stands where the game's reference does, on the ground
+			var shape = Collision( creature, loaded, scale );
+			if ( creature is null )
+				renderer.LocalPosition = Vector3.Up * Math.Max( -bounds.Mins.z, 0 );
+			foreach ( var k in shape.Capsules )
+			{
+				var capsule = root.AddComponent<CapsuleCollider>();
+				capsule.Radius = k.Radius * OblivionUnits.Scale;
+				capsule.Start = ToRoot( k.A, creature is not null );
+				capsule.End = ToRoot( k.B, creature is not null );
+			}
+			float radius = shape.Radius * OblivionUnits.Scale;
+			float height = shape.Height * OblivionUnits.Scale;
 			var body = root.AddComponent<Rigidbody>();
 			body.Locking = new PhysicsLock { Pitch = true, Roll = true };
 
