@@ -291,6 +291,7 @@ partial class OblivionCreatureNpc
 	protected override void OnDamaged( Component.IDamageable.DamageEvent e )
 	{
 		base.OnDamaged( e );
+		VoiceHit();
 		var attacker = e.Instigator;
 		if ( !attacker.IsValid() || attacker.Root == GameObject.Root || Health <= 0 || !MayTarget( attacker ) ) return;
 		_attackedBy = attacker.Root;
@@ -397,6 +398,7 @@ partial class OblivionCreatureNpc
 	protected override void OnDeath( Component.IDamageable.DeathEvent e )
 	{
 		base.OnDeath( e );
+		VoiceDeath();
 		if ( Renderer.IsValid() ) Renderer.Sequence.PlaybackRate = 0;
 		_action = null;
 	}

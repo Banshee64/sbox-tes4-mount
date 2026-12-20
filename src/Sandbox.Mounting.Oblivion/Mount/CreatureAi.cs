@@ -242,6 +242,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		UpdateFlee();
 		Animate();
 		ApplyMorphs();
+		PlaySoundKeys();
 		Diagnose();
 	}
 

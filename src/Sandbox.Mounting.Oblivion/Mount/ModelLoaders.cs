@@ -54,6 +54,10 @@ static class ModelResources
 		OblivionActors.Settings = settings;
 		OblivionActors.Movement = movement;
 		OblivionActors.FactionReactions = Creatures.ReadFactionReactions( mount.Master );
+		var sounds = Sounds.Read( mount.Master );
+		OblivionActors.Sounds = sounds;
+		OblivionActors.SoundsByEditorId = sounds.Values.Where( s => !string.IsNullOrEmpty( s.EditorId ) )
+			.GroupBy( s => s.EditorId, StringComparer.OrdinalIgnoreCase ).ToDictionary( g => g.Key, g => g.Last(), StringComparer.OrdinalIgnoreCase );
 		foreach ( var package in PackageRecord.Read( mount.Master ).Values ) OblivionActors.Packages[package.FormId] = package;
 		var leveled = LeveledCreature.Read( mount.Master );
 		foreach ( var list in leveled.Values ) OblivionActors.Leveled[list.FormId] = list;

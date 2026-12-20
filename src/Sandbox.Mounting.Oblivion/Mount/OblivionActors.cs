@@ -22,6 +22,9 @@ static class OblivionActors
 	/// <summary>Each faction's reactions to others, by form ID.</summary>
 	public static IReadOnlyDictionary<uint, Dictionary<uint, int>> FactionReactions = new Dictionary<uint, Dictionary<uint, int>>();
 	public static ActorMovement Movement = new( null );
+	/// <summary>The sound records (SOUN), by form ID and by editor ID (animation "Sound:" keys name them).</summary>
+	public static IReadOnlyDictionary<uint, SoundRecord> Sounds = new Dictionary<uint, SoundRecord>();
+	public static IReadOnlyDictionary<string, SoundRecord> SoundsByEditorId = new Dictionary<string, SoundRecord>();
 
 	public const string CreatureTagPrefix = "oblivion_crea_";
 	public const string LeveledTagPrefix = "oblivion_lvlc_";

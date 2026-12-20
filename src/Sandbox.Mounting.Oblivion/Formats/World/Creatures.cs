@@ -17,7 +17,7 @@ public sealed record CreatureRecord( uint FormId, string EditorId, string Name, 
 	int Combat = 50, int Health = 0, int AttackDamage = 0, int Speed = 50, int Aggression = 0, int Confidence = 50,
 	int Energy = 50, uint[] Packages = null,
 	int Type = 0, int Stealth = 5, int Personality = 50, int Reach = 32, int Level = 1, bool PcLevelOffset = false,
-	(uint Faction, int Rank)[] Factions = null )
+	(uint Faction, int Rank)[] Factions = null, CreatureSound[] Sounds = null, uint SoundCreature = 0, bool OwnSounds = true )
 {
 	/// <summary>Creature type 5: a giant, whose reach doubles (fCombatGiantCreatureReachMult).</summary>
 	public const int Giant = 5;
@@ -36,7 +36,7 @@ public static class Creatures
 	static readonly uint CREA = FourCC.Of( "CREA" ), MODL = FourCC.Of( "MODL" ), NIFZ = FourCC.Of( "NIFZ" ), KFFZ = FourCC.Of( "KFFZ" ),
 		BNAM = FourCC.Of( "BNAM" ), FULL = FourCC.Of( "FULL" ),
 		DATA = FourCC.Of( "DATA" ), AIDT = FourCC.Of( "AIDT" ), PKID = FourCC.Of( "PKID" ), RNAM = FourCC.Of( "RNAM" ),
-		ACBS = FourCC.Of( "ACBS" ), SNAM = FourCC.Of( "SNAM" ), FACT = FourCC.Of( "FACT" ), XNAM = FourCC.Of( "XNAM" );
+		ACBS = FourCC.Of( "ACBS" ), SNAM = FourCC.Of( "SNAM" ), CSCR = FourCC.Of( "CSCR" ), FACT = FourCC.Of( "FACT" ), XNAM = FourCC.Of( "XNAM" );
 
 	/// <summary>Each faction's reactions to others (FACT's XNAM: faction, modifier), by form ID.</summary>
 	public static Dictionary<uint, Dictionary<uint, int>> ReadFactionReactions( PluginFile plugin )
@@ -89,7 +89,12 @@ public static class Creatures
 				acbs is null ? 1 : BitConverter.ToInt16( acbs, 10 ), acbs is not null && (BitConverter.ToUInt32( acbs, 0 ) & 0x80) != 0,
 				// SNAM: faction, rank (signed byte), unused
 				record.Subrecords.Where( s => s.Type == SNAM && s.Data.Length >= 5 )
-					.Select( s => (BitConverter.ToUInt32( s.Data.Span ), (int)(sbyte)s.Data.Span[4]) ).ToArray() );
+					.Select( s => (BitConverter.ToUInt32( s.Data.Span ), (int)(sbyte)s.Data.Span[4]) ).ToArray(),
+				// sounds: its own (CSDT/CSDI/CSDC), or another creature's (CSCR) when it has none (TESCreature::PickCreatureSound
+				// follows the sound creature until one has its own; the flag 0x100 marks a creature with its own)
+				Sounds.ReadCreatureSounds( record ),
+				record.Find( CSCR ) is { Data.Length: >= 4 } cscr ? BitConverter.ToUInt32( cscr.Data.Span ) : 0,
+				Sounds.ReadCreatureSounds( record ).Length > 0 || record.Find( CSCR ) is null );
 		}
 		return result;
 	}
