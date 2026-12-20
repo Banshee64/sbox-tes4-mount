@@ -29,6 +29,8 @@ public struct OblivionActor : ISurface
 	float3 HairTint = float3( 0.5, 0.5, 0.5 );   // HCLR, display values
 	[Srgb] Texture2D HairLayer;
 	bool HasHairLayer;
+	Texture2D FaceTint;   // the NPC's cached FaceGen map, display values: neutral grey leaves the race's texture as it is
+	bool HasFaceTint;
 
 	public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
 	{
@@ -36,6 +38,8 @@ public struct OblivionActor : ISurface
 		float4 vertex = i.Varyings.Color;   // display values
 		float4 tint = UseVertexColors ? float4( SrgbGammaToLinear( vertex.rgb ), vertex.a ) : float4( 1, 1, 1, vertex.a );
 		o.Albedo = color.rgb * tint.rgb;
+		if ( HasFaceTint )
+			o.Albedo *= pow( max( 2 * i.Sample( FaceTint, i.Uv ).rgb, 0 ), 2.2 );   // ×2 in display values, carried into linear light
 		if ( IsHair )
 		{
 			// HAIR2000: tint' = 0.5 + green * (tint - 0.5); colour = lerp( diffuse, layer, layer alpha ) * 2 tint', in display

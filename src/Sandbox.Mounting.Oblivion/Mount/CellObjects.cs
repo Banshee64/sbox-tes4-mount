@@ -50,6 +50,8 @@ sealed class PreparedModel
 		/// <summary>Hair (actor.shader's hair mode): the NPC's HCLR tint as display values, and the _hl layer map.</summary>
 		public System.Numerics.Vector3? HairTint;
 		public string HairLayer;
+		/// <summary>The NPC's cached FaceGen face map (textures\faces\oblivion.esm\&lt;form&gt;_&lt;part&gt;.dds), a ×2 modulation.</summary>
+		public string FaceTint;
 	}
 
 	/// <summary>A tree's leaf cards: one mesh for the tree's leaf texture.</summary>
@@ -543,7 +545,7 @@ static class CellObjects
 	/// <summary>A part's material: object.shader, or for a skinned part actor.shader (the engine's vertex path, which skins).</summary>
 	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part, bool skinned = false )
 	{
-		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}|{skinned}|{part.HairTint}|{part.HairLayer}";
+		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}|{skinned}|{part.HairTint}|{part.HairLayer}|{part.FaceTint}";
 		if ( _materials.TryGetValue( key, out var existing ) )
 			return existing;
 
@@ -559,6 +561,11 @@ static class CellObjects
 			material.Set( "HasNormal", true );
 		}
 		material.Set( "UseVertexColors", part.VertexColors );
+		if ( skinned && part.FaceTint is { } facePath && mount.GetTexture( facePath ) is { } face )
+		{
+			material.Set( "FaceTint", face );
+			material.Set( "HasFaceTint", true );
+		}
 		if ( skinned && part.HairTint is { } tint )
 		{
 			material.Set( "IsHair", true );

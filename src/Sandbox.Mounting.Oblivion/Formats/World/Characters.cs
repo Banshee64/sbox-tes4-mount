@@ -12,10 +12,12 @@ namespace Oblivion.Formats.World;
 /// body, lower body, hand, foot, tail). Archive paths are lower case under meshes\ and textures\.
 /// </summary>
 public sealed record RaceRecord( uint FormId, string EditorId, string[] HeadModels, string[] HeadTextures,
-	string[] Tails, string[][] BodyTextures, uint[] Hairs, uint[] Eyes, float[] Heights, float[] Weights );
+	string[] Tails, string[][] BodyTextures, uint[] Hairs, uint[] Eyes, float[] Heights, float[] Weights,
+	float[] FaceSymmetric = null, float[] FaceAsymmetric = null );
 
 public sealed record NpcRecord( uint FormId, string EditorId, string Name, string Skeleton, bool Female, uint Race, uint Hair, uint Eyes,
-	(uint Item, int Count)[] Items, string[] SpecialAnimations, uint HairColor = 0x808080 )
+	(uint Item, int Count)[] Items, string[] SpecialAnimations, uint HairColor = 0x808080,
+	float[] FaceSymmetric = null, float[] FaceAsymmetric = null )
 {
 	/// <summary>HCLR, the hair shader's tint, as 0..1 display values (red, green, blue in the low bytes).</summary>
 	public System.Numerics.Vector3 HairTint => new( (HairColor & 0xFF) / 255f, ((HairColor >> 8) & 0xFF) / 255f, ((HairColor >> 16) & 0xFF) / 255f );
@@ -52,7 +54,7 @@ public static class Characters
 	static uint F( string s ) => FourCC.Of( s );
 	static readonly uint RACE = F( "RACE" ), NPC_ = F( "NPC_" ), HAIR = F( "HAIR" ), EYES = F( "EYES" ), ARMO = F( "ARMO" ), CLOT = F( "CLOT" ),
 		NAM0 = F( "NAM0" ), NAM1 = F( "NAM1" ), MNAM = F( "MNAM" ), FNAM = F( "FNAM" ), INDX = F( "INDX" ), MODL = F( "MODL" ), ICON = F( "ICON" ),
-		HCLR = F( "HCLR" ), HNAM = F( "HNAM" ), ENAM = F( "ENAM" ), DATA = F( "DATA" ), FULL = F( "FULL" ), ACBS = F( "ACBS" ), RNAM = F( "RNAM" ),
+		HCLR = F( "HCLR" ), FGGS = F( "FGGS" ), FGGA = F( "FGGA" ), HNAM = F( "HNAM" ), ENAM = F( "ENAM" ), DATA = F( "DATA" ), FULL = F( "FULL" ), ACBS = F( "ACBS" ), RNAM = F( "RNAM" ),
 		CNTO = F( "CNTO" ), KFFZ = F( "KFFZ" ), BMDT = F( "BMDT" ), MOD3 = F( "MOD3" );
 
 	static string Mesh( string path ) => string.IsNullOrWhiteSpace( path ) ? null : ("meshes\\" + path.Replace( '/', '\\' ).TrimStart( '\\' )).ToLowerInvariant();
@@ -82,7 +84,8 @@ public static class Characters
 				Mesh( record.Find( MODL )?.AsString() ) ?? DefaultSkeleton, female,
 				record.Find( RNAM )?.AsUInt32() ?? 0, record.Find( HNAM )?.AsUInt32() ?? 0, record.Find( ENAM )?.AsUInt32() ?? 0,
 				items, Creatures.List( record.Find( KFFZ ) ).Select( p => AnimationFolder + "specialanims\\" + p ).ToArray(),
-				record.Find( HCLR ) is { Data.Length: >= 3 } hclr ? hclr.AsUInt32() & 0xFFFFFF : 0x808080 );
+				record.Find( HCLR ) is { Data.Length: >= 3 } hclr ? hclr.AsUInt32() & 0xFFFFFF : 0x808080,
+				Floats( record.Find( FGGS ) ), Floats( record.Find( FGGA ) ) );
 		}
 		return data;
 	}
@@ -102,6 +105,7 @@ public static class Characters
 		var tails = new string[2];
 		var body = new[] { new string[5], new string[5] };
 		uint[] hairs = [], eyes = [];
+		float[] faceSym = null, faceAsym = null;
 		float[] heights = [1, 1], weights = [1, 1];
 		int section = 0, sex = 0, index = -1;
 		foreach ( var sub in record.Subrecords )
@@ -122,6 +126,8 @@ public static class Characters
 				else if ( section == 2 && index is >= 0 and < 5 ) body[sex][index] = Texture( sub.AsString() );
 			}
 			else if ( sub.Type == HNAM ) hairs = FormIds( sub );
+			else if ( sub.Type == FGGS ) faceSym = Floats( sub );
+			else if ( sub.Type == FGGA ) faceAsym = Floats( sub );
 			else if ( sub.Type == ENAM ) eyes = FormIds( sub );
 			else if ( sub.Type == DATA && sub.Data.Length >= 32 )
 			{
@@ -129,7 +135,16 @@ public static class Characters
 				weights = [sub.AsSingle( 24 ), sub.AsSingle( 28 )];
 			}
 		}
-		return new RaceRecord( record.FormId, record.EditorId, headModels, headTextures, tails, body, hairs, eyes, heights, weights );
+		return new RaceRecord( record.FormId, record.EditorId, headModels, headTextures, tails, body, hairs, eyes, heights, weights, faceSym, faceAsym );
+	}
+
+	/// <summary>A subrecord of floats (FGGS, FGGA), or null.</summary>
+	static float[] Floats( Subrecord? sub )
+	{
+		if ( sub is not { } s || s.Data.Length < 4 ) return null;
+		var values = new float[s.Data.Length / 4];
+		for ( int i = 0; i < values.Length; i++ ) values[i] = BitConverter.Int32BitsToSingle( s.AsInt32( i * 4 ) );
+		return values;
 	}
 
 	static uint[] FormIds( Subrecord sub )

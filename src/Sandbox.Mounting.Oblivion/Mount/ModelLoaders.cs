@@ -82,7 +82,7 @@ static class ModelResources
 	/// <summary>The NPC menu's actors for now, a few common ones to test with: the rest come later.</summary>
 	static readonly HashSet<string> MenuActors = new( StringComparer.OrdinalIgnoreCase )
 	{
-		"ImperialLegionSoldier", "ImperialLegionForester", "BanditHighwayman01", "ArenaFan1", "CreatureRat", "CreatureWolfTimber",
+		"ImperialLegionSoldier", "ImperialLegionForester", "BanditHighwayman01", "ArenaFan1", "CreatureRat", "CreatureWolfTimber", "Martin", "UrielSeptim",
 	};
 
 	/// <summary>A name as a file name the NPC menu turns back into its title: lower case words joined by underscores.</summary>
@@ -244,20 +244,25 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 	/// Khajiit ears are stored already turned into the bone's axes. So: turn a part with a FaceGen model (.egm) whose NIF
 	/// lies where its .tri's base mesh does, or that has no .tri (helmets).
 	/// </summary>
-	static float[] FaceGenTurn( OblivionMount mount, string path )
+	static float[] FaceGenTurn( OblivionMount mount, string path ) => FaceFrame( mount, path ) == Frame.FaceGen ? FaceRotation : null;
+
+	enum Frame { None, FaceGen, PreTurned, Skinned }
+
+	/// <summary>Which frame a part's NIF is in: not a FaceGen part, FaceGen's (as its .tri), already turned, or skinned (model space, FaceGen's axes).</summary>
+	static Frame FaceFrame( OblivionMount mount, string path )
 	{
-		if ( path is null || !mount.Archives.TryGet( System.IO.Path.ChangeExtension( path, ".egm" ), out _ ) ) return null;
+		if ( path is null || !mount.Archives.TryGet( System.IO.Path.ChangeExtension( path, ".egm" ), out _ ) ) return Frame.None;
 		try
 		{
 			var nif = global::Oblivion.Formats.Nif.NifFile.Read( mount.Archives.Read( path ) );
 			var model = global::Oblivion.Formats.Nif.NifModel.Build( nif );
 			var points = model.Parts.Where( p => p.Bones is not { Length: > 0 } ).SelectMany( p => p.Positions ).ToList();
-			if ( points.Count == 0 ) return null; // skinned: it follows its bones
+			if ( points.Count == 0 ) return Frame.Skinned;
 			var tri = System.IO.Path.ChangeExtension( path, ".tri" );
-			if ( !mount.Archives.TryGet( tri, out _ ) ) return FaceRotation;
+			if ( !mount.Archives.TryGet( tri, out _ ) ) return Frame.FaceGen;
 			var bytes = mount.Archives.Read( tri );
 			int count = bytes.Length >= 64 && System.Text.Encoding.ASCII.GetString( bytes, 0, 5 ) == "FRTRI" ? BitConverter.ToInt32( bytes, 8 ) : 0;
-			if ( count <= 0 || 64 + count * 12 > bytes.Length ) return FaceRotation;
+			if ( count <= 0 || 64 + count * 12 > bytes.Length ) return Frame.FaceGen;
 			var triMin = new System.Numerics.Vector3( float.MaxValue ); var triMax = new System.Numerics.Vector3( float.MinValue );
 			for ( int i = 0; i < count; i++ )
 			{
@@ -266,9 +271,51 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 			}
 			var min = points.Aggregate( System.Numerics.Vector3.Min ); var max = points.Aggregate( System.Numerics.Vector3.Max );
 			float off = (min - triMin).Length() + (max - triMax).Length();
-			return off < 0.1f * Math.Max( (triMax - triMin).Length(), 1 ) ? FaceRotation : null;
+			return off < 0.1f * Math.Max( (triMax - triMin).Length(), 1 ) ? Frame.FaceGen : Frame.PreTurned;
 		}
-		catch { return FaceRotation; }
+		catch { return Frame.FaceGen; }
+	}
+
+	/// <summary>
+	/// FaceGen's geometry morph for a part (BSFaceGenModel::ApplyCoordinateToExistingMesh): its .egm's modes weighted by the
+	/// NPC's and race's coordinates summed, added to the NIF's vertices (the first geometry the .egm covers). A part stored
+	/// already turned gets its offsets turned the same way.
+	/// </summary>
+	Action<global::Oblivion.Formats.Nif.NifFile> Morph( OblivionMount mount, string path, float[] symmetric, float[] asymmetric )
+	{
+		var egmPath = path is null ? null : System.IO.Path.ChangeExtension( path, ".egm" );
+		if ( egmPath is null || !mount.Archives.TryGet( egmPath, out _ ) ) return null;
+		var frame = FaceFrame( mount, path );
+		return nif =>
+		{
+			var egm = global::Oblivion.Formats.FaceGen.EgmFile.Read( mount.Archives.Read( egmPath ) );
+			var data = nif.Blocks.OfType<global::Oblivion.Formats.Nif.NifGeometryData>().FirstOrDefault( d => d.Vertices is not null && d.VertexCount <= egm.VertexCount );
+			if ( data is null ) return;
+			var offsets = egm.Offsets( symmetric, asymmetric, data.Vertices.Length );
+			var vertices = (System.Numerics.Vector3[])data.Vertices.Clone();
+			for ( int i = 0; i < offsets.Length; i++ )
+			{
+				var d = offsets[i];
+				vertices[i] += frame == Frame.PreTurned ? new System.Numerics.Vector3( d.Z, d.Y, -d.X ) : d;
+			}
+			data.Vertices = vertices;
+		};
+	}
+
+	/// <summary>facegen\si.ctl's age control, read once.</summary>
+	static global::Oblivion.Formats.FaceGen.FaceGenAge _ageControl;
+	static global::Oblivion.Formats.FaceGen.FaceGenAge AgeControl( OblivionMount mount )
+	{
+		if ( _ageControl is null && mount.Archives.TryGet( @"facegen\si.ctl", out _ ) )
+			try { _ageControl = global::Oblivion.Formats.FaceGen.FaceGenAge.Read( mount.Archives.Read( @"facegen\si.ctl" ) ); } catch { }
+		return _ageControl;
+	}
+
+	static float[] Sum( float[] a, float[] b, int length )
+	{
+		var result = new float[length];
+		for ( int i = 0; i < length; i++ ) result[i] = (a is not null && i < a.Length ? a[i] : 0) + (b is not null && i < b.Length ? b[i] : 0);
+		return result;
 	}
 
 	protected override PreparedActor Prepare( OblivionMount mount )
@@ -321,6 +368,9 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		// the head (BSFaceGenManager::CreateFaceGenHead) unless a head item covers it
 		bool headCovered = (worn & (1 << Characters.Head)) != 0;
 		bool hairCovered = headCovered || (worn & (1 << Characters.Hair)) != 0;
+		// FaceGen coordinates: the NPC's and its race's summed (as the game combines them)
+		var faceSym = Sum( npc.FaceSymmetric, race.FaceSymmetric, 50 );
+		var faceAsym = Sum( npc.FaceAsymmetric, race.FaceAsymmetric, 30 );
 		var eyes = data.Eyes.GetValueOrDefault( npc.Eyes ) ?? (race.Eyes.Length > 0 ? data.Eyes.GetValueOrDefault( race.Eyes[0] ) : null ) ?? Characters.DefaultEyes;
 		if ( !headCovered )
 		{
@@ -332,7 +382,13 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 				var texture = index >= 7 ? eyes : race.HeadTextures[index] ?? (index is 1 or 2 ? race.HeadTextures[3 - index] : null);
 				if ( model is null || texture is null ) continue; // no ICON: not drawn
 				var chosen = texture;
-				parts.Add( new ActorModels.PartSource( model, shape => mount.Archives.TryGet( chosen, out _ ) ? chosen : null, "Bip01 Head", FaceGenTurn( mount, model ) ) );
+				// the NPC's cached FaceGen maps: _0 the head, _1 the ears; the head's normal map by its FaceGen age
+				string faceTint = index switch { 0 => $@"textures\faces\oblivion.esm\{npc.FormId:X8}_0.dds", 1 or 2 => $@"textures\faces\oblivion.esm\{npc.FormId:X8}_1.dds", _ => null };
+				string normal = index == 0 && AgeControl( mount ) is { } control
+					? global::Oblivion.Formats.FaceGen.FaceGenAge.Texture( texture, npc.Female, control.Age( npc.FaceSymmetric, race.FaceSymmetric ), p => mount.Archives.TryGet( p, out _ ), "_n" )
+					: null;
+				parts.Add( new ActorModels.PartSource( model, shape => mount.Archives.TryGet( chosen, out _ ) ? chosen : null, "Bip01 Head", FaceGenTurn( mount, model ),
+					null, Morph( mount, model, faceSym, faceAsym ), faceTint, normal ) );
 			}
 		}
 		if ( !hairCovered )
@@ -342,7 +398,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 			{
 				var texture = hair.Texture;
 				parts.Add( new ActorModels.PartSource( hair.Model, shape => texture is not null && mount.Archives.TryGet( texture, out _ ) ? texture : null, "Bip01 Head",
-					FaceGenTurn( mount, hair.Model ), npc.HairTint ) );
+					FaceGenTurn( mount, hair.Model ), npc.HairTint, Morph( mount, hair.Model, faceSym, faceAsym ) ) );
 			}
 		}
 

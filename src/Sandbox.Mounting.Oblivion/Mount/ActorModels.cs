@@ -58,7 +58,7 @@ static class ActorModels
 	/// hair and eye textures); and optionally the bone a rigid part goes under, with a rotation (face parts: Bip01 Head, Y −90°).
 	/// </summary>
 	public readonly record struct PartSource( string Path, Func<NifMeshPart, string> Texture = null, string AttachBone = null, float[] AttachRotation = null,
-		System.Numerics.Vector3? HairTint = null );
+		System.Numerics.Vector3? HairTint = null, Action<NifFile> Morph = null, string FaceTint = null, string NormalMap = null );
 
 	/// <summary>Baked animations by skeleton and file: characters share theirs.</summary>
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<PreparedActor.Animation>> _animations = new();
@@ -95,6 +95,7 @@ static class ActorModels
 			NifFile partNif;
 			try { partNif = NifFile.Read( mount.Archives.Read( source.Path ) ); }
 			catch ( Exception e ) { Log( $"{name}: part {source.Path}: {e.Message}" ); continue; }
+			source.Morph?.Invoke( partNif ); // FaceGen's geometry morph, on the NIF's own vertices
 			var model = NifModel.Build( partNif, skeleton );
 			Dictionary<string, NifTransform> ownNodes = null;
 			// a rigid part's root goes under the bone given, or the one its "Prn" names (BipedAnim::AttachToParent)
@@ -130,6 +131,8 @@ static class ActorModels
 				}
 				if ( source.Texture?.Invoke( part ) is { } texture ) part.Texture = texture;
 				var prepared = CellObjects.PreparePart( mount, part );
+				if ( source.FaceTint is { } face && mount.Archives.TryGet( face, out _ ) ) prepared.FaceTint = face;
+				if ( source.NormalMap is { } normal && mount.Archives.TryGet( normal, out _ ) ) prepared.NormalMap = normal;
 				if ( source.HairTint is { } tint )
 				{
 					prepared.HairTint = tint;
