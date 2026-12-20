@@ -107,7 +107,8 @@ static class StreamerWatcher
 	{
 		foreach ( var creature in scene.FindAllWithTag( OblivionCreatureNpc.Tag ) )
 		{
-			if ( !creature.IsValid() || creature.GetComponent<OblivionCreatureNpc>( true ) is not null ) continue;
+			// children inherit the tag: only the prefab root (the one carrying the agent) gets a brain
+			if ( !creature.IsValid() || creature.Components.Get<NavMeshAgent>() is null || creature.GetComponent<OblivionCreatureNpc>( true ) is not null ) continue;
 			try { AddHidden<OblivionCreatureNpc>( creature ); }
 			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: creature brain for '{creature.Name}': {e.Message}" ); }
 		}
