@@ -64,6 +64,7 @@ static class ModelResources
 			context.Add( ResourceType.Model, $"{kind}/{id}", loader( false ) );
 			var animated = loader( true );
 			animated.Flags |= ResourceFlags.DeveloperOnly;
+			if ( MenuActors.Contains( editorId ) ) animated.PrepareInBackground( mount );
 			context.Add( ResourceType.Model, $"animated/{kind}/{id}", animated );
 			count++;
 
@@ -71,7 +72,7 @@ static class ModelResources
 			var slug = Slug( name );
 			var title = string.IsNullOrWhiteSpace( name ) ? editorId : shared.Contains( slug ) ? $"{name} ({editorId})" : name;
 			var file = string.IsNullOrEmpty( slug ) ? id : shared.Contains( slug ) ? $"{slug}_{id}" : slug;
-			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}" );
+			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated );
 			prefab.Tags.Add( "npc" );
 			context.Add( ResourceType.PrefabFile, $"entities/npcs/{file}.prefab", prefab );
 		}
@@ -164,21 +165,47 @@ abstract class ActorModelLoader( bool animated ) : ResourceLoader<OblivionMount>
 		catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {Path}: {e.Message}" ); return null; }
 	}
 
-	protected override object Load()
+	// The decoding and baking run once on a worker thread; the model is built once on the main thread and kept, so the NPC
+	// menu's prefab and the engine's own request for the model get the same one
+	readonly object _gate = new();
+	Task<PreparedActor> _preparing;
+	Model _built;
+
+	/// <summary>Starts decoding on a worker thread now, so building later only assembles the model.</summary>
+	public void PrepareInBackground( OblivionMount mount ) => Preparing( mount );
+
+	Task<PreparedActor> Preparing( OblivionMount mount )
 	{
-		var mount = Host;
-		return mount is null || TryPrepare( mount ) is not { } actor ? null : ActorModels.Build( mount, actor, Path );
+		lock ( _gate ) return _preparing ??= Task.Run( () => TryPrepare( mount ) );
 	}
 
-	protected override async Task<object> LoadAsync()
+	/// <summary>
+	/// The model, built on the calling (main) thread if it hasn't been: it waits only for the worker's decoding, never for the
+	/// main thread, so a synchronous load (PrefabFile.Load from the NPC menu) can't deadlock.
+	/// </summary>
+	public Model BuildNow()
 	{
+		if ( _built is not null ) return _built;
 		var mount = Host;
 		if ( mount is null ) return null;
-		var actor = await Task.Run( () => TryPrepare( mount ) );
+		var actor = Preparing( mount ).GetAwaiter().GetResult();
+		return actor is null ? null : _built ??= ActorModels.Build( mount, actor, Path );
+	}
+
+	public async Task<Model> BuildAsync()
+	{
+		if ( _built is not null ) return _built;
+		var mount = Host;
+		if ( mount is null ) return null;
+		var actor = await Preparing( mount );
 		if ( actor is null ) return null;
 		await GameTask.MainThread();
-		return ActorModels.Build( mount, actor, Path );
+		return _built ??= ActorModels.Build( mount, actor, Path );
 	}
+
+	protected override object Load() => BuildNow();
+
+	protected override async Task<object> LoadAsync() => await BuildAsync();
 }
 
 /// <summary>A creature: its skeleton, NIFZ parts and animations, looping idle when spawned.</summary>
@@ -291,18 +318,28 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 /// A creature or character for the NPC menu: its animated model standing in its idle, with an upright capsule around it
 /// that the physgun can carry (it stays upright), as the Postal 2 mount builds its pawn prefabs.
 /// </summary>
-sealed class ActorPrefab( string title, string model ) : ResourceLoader<OblivionMount>
+sealed class ActorPrefab( string title, string model, ActorModelLoader loader ) : ResourceLoader<OblivionMount>
 {
-	protected override object Load()
+	// The model comes from its loader directly, not Model.Load: the sandbox loads prefabs synchronously on the main thread,
+	// and a synchronous model load through the resource system could wait on the main thread itself
+	protected override object Load() => Create( loader.BuildNow() );
+
+	protected override async Task<object> LoadAsync()
 	{
+		var loaded = await loader.BuildAsync();
+		await GameTask.MainThread();
+		return Create( loaded );
+	}
+
+	object Create( Model loaded )
+	{
+		if ( loaded is not { IsError: false } ) return null;
 		var path = $"mount://{Host.Ident}/{model}.vmdl"; // registered models are served with the model extension
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title )
 			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", path ).WithMetadata( "PreviewSequence", "idle" );
 		using ( builder.Scope() )
 		{
 			Game.ActiveScene.Enabled = false;
-			var loaded = Model.Load( path );
-			if ( loaded is not { IsError: false } ) return null;
 			var root = new GameObject( true, title ) { NetworkMode = NetworkMode.Object };
 			root.Tags.Add( "npc", "removable" );
 			var renderer = new GameObject( root, true, "Model" ).AddComponent<SkinnedModelRenderer>();
