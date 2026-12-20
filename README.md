@@ -101,9 +101,15 @@ Close s&box before deploying shaders; a DLL-only change just needs s&box restart
 
 ## References
 
-- `SurDno/tes4decomp-public`: the Oblivion decompilation. The game behaviour here (terrain decoding, streaming, sky and weather, water, AI, combat, movement, stats, equipment, sounds) is reimplemented from it, and the comments name the functions each piece follows.
+- [`SurDno/tes4decomp-public`](https://github.com/SurDno/tes4decomp-public): the Oblivion decompilation. The game behaviour here (terrain decoding, streaming, sky and weather, water, AI, combat, movement, stats, equipment, sounds) is reimplemented from it, and the comments name the functions each piece follows.
 - UESP's Oblivion Mod File Format pages and nif.xml for record and mesh layouts.
 - The game's own compiled shaders, read with `tools/`, for the water, tree and terrain shading.
+
+## Credits
+
+- [SurDno/tes4decomp-public](https://github.com/SurDno/tes4decomp-public): the Oblivion decompilation this mount's game behaviour, and its SpeedTree port, are built from.
+- [Facepunch/sbox-mounts](https://github.com/Facepunch/sbox-mounts): Facepunch's official s&box mounts, the reference for how a mount registers resources and builds scenes.
+- [smilefordiscord/sbox-blam-mount](https://github.com/smilefordiscord/sbox-blam-mount): the Halo mount, whose model, animation and spawn-menu approach this mount follows.
 
 ## Third-party code
 
