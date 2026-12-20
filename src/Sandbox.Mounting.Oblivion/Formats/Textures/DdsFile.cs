@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Numerics;
 
 namespace Oblivion.Formats.Textures;
 
@@ -15,8 +16,9 @@ public enum DdsFormat
 }
 
 /// <summary>
-/// A DirectDraw Surface as Oblivion ships them: DXT1/3/5, uncompressed 24/32-bit RGB or 8/16-bit luminance, 2D, with mips.
-/// <see cref="Data"/> holds every mip level back to back, largest first, ready to upload.
+/// A DirectDraw Surface as Oblivion ships them: DXT1/3/5, uncompressed 16/24/32-bit RGB or 8/16-bit luminance, 2D, with mips.
+/// The mip chain is kept smallest level first, the order s&amp;box's texture builder takes (<see cref="MipsSmallestFirst"/>);
+/// <see cref="Level"/> reads one level.
 /// </summary>
 public sealed class DdsFile
 {
@@ -27,29 +29,55 @@ public sealed class DdsFile
 	const uint PixelFormatLuminance = 0x20000;
 	const uint CapsCubemap = 0x200;
 
+	/// <summary>The most decoded bytes one texture may take (an uncompressed 4096² chain is about 85 MB).</summary>
+	public const long MaxDecodedSize = 256L << 20;
+
 	public int Width { get; private init; }
 	public int Height { get; private init; }
 	public int MipCount { get; private init; }
 	public DdsFormat Format { get; private init; }
-	public byte[] Data { get; private init; }
+
+	/// <summary>Every mip level back to back, smallest first.</summary>
+	readonly byte[] _smallestFirst;
+	byte[] _largestFirst;
+
+	DdsFile( byte[] smallestFirst ) => _smallestFirst = smallestFirst;
+
+	/// <summary>Every mip level back to back, largest first (as DDS stores them). A copy, made on first use.</summary>
+	public byte[] Data => _largestFirst ??= Reorder( _smallestFirst );
 
 	/// <summary>The byte size of one mip level in this file's format.</summary>
 	public int LevelSize( int level ) => MipSize( Format, Math.Max( 1, Width >> level ), Math.Max( 1, Height >> level ) );
 
-	/// <summary>
-	/// The mip chain reordered smallest first. DDS stores the largest level first, but s&amp;box's texture builder
-	/// (like Source 2 resources) expects the smallest first.
-	/// </summary>
-	public byte[] MipsSmallestFirst()
+	/// <summary>One mip level's bytes (0 is the largest).</summary>
+	public ReadOnlySpan<byte> Level( int level )
 	{
-		var result = new byte[Data.Length];
-		int source = 0, destination = Data.Length;
+		if ( (uint)level >= (uint)MipCount )
+			throw new ArgumentOutOfRangeException( nameof( level ) );
+		int end = _smallestFirst.Length;
+		for ( int i = 0; i < level; i++ )
+			end -= LevelSize( i );
+		int size = LevelSize( level );
+		return _smallestFirst.AsSpan( end - size, size );
+	}
+
+	/// <summary>
+	/// The mip chain, smallest first. DDS stores the largest level first, but s&amp;box's texture builder (like Source 2
+	/// resources) expects the smallest first. The reader stores it this way, so this is not a copy: don't modify it.
+	/// </summary>
+	public byte[] MipsSmallestFirst() => _smallestFirst;
+
+	/// <summary>Reverses the level order of a chain (largest first to smallest first; the same function both ways round).</summary>
+	byte[] Reorder( byte[] chain )
+	{
+		var result = new byte[chain.Length];
+		int source = chain.Length, destination = 0;
 		for ( int level = 0; level < MipCount; level++ )
 		{
 			var size = LevelSize( level );
-			destination -= size;
-			Data.AsSpan( source, size ).CopyTo( result.AsSpan( destination ) );
-			source += size;
+			source -= size;
+			chain.AsSpan( source, size ).CopyTo( result.AsSpan( destination ) );
+			destination += size;
 		}
 		return result;
 	}
@@ -61,6 +89,9 @@ public sealed class DdsFile
 		_ => width * height * 4,
 	};
 
+	/// <summary>The most mip levels a texture of this size can have: down to 1×1.</summary>
+	public static int MaxMips( int width, int height ) => 1 + BitOperations.Log2( (uint)Math.Max( width, height ) );
+
 	public static DdsFile Read( ReadOnlySpan<byte> bytes, string name = "texture" )
 	{
 		if ( bytes.Length < 128 || BinaryPrimitives.ReadUInt32LittleEndian( bytes ) != Magic )
@@ -69,7 +100,7 @@ public sealed class DdsFile
 		var header = bytes[4..];
 		int height = BinaryPrimitives.ReadInt32LittleEndian( header[8..] );
 		int width = BinaryPrimitives.ReadInt32LittleEndian( header[12..] );
-		int mips = Math.Max( 1, BinaryPrimitives.ReadInt32LittleEndian( header[24..] ) );
+		int declaredMips = BinaryPrimitives.ReadInt32LittleEndian( header[24..] );
 		var pf = header[72..];
 		uint pfFlags = BinaryPrimitives.ReadUInt32LittleEndian( pf[4..] );
 		uint fourCC = BinaryPrimitives.ReadUInt32LittleEndian( pf[8..] );
@@ -85,6 +116,8 @@ public sealed class DdsFile
 		if ( (caps2 & CapsCubemap) != 0 )
 			throw new NotSupportedException( $"{name}: cube maps are not supported yet" );
 
+		// a mip count past the chain down to 1×1 is corrupt: keep the real chain (and a truncated one: see below)
+		int mips = Math.Clamp( declaredMips, 1, MaxMips( width, height ) );
 		var payload = bytes[128..];
 
 		if ( (pfFlags & PixelFormatFourCC) != 0 )
@@ -96,45 +129,84 @@ public sealed class DdsFile
 				0x35545844 => DdsFormat.Dxt5, // DXT5
 				_ => throw new NotSupportedException( $"{name}: unsupported FourCC 0x{fourCC:X8}" ),
 			};
+			// some textures stop short of their declared chain: keep the complete levels there are
 			var (count, size) = AvailableMips( format, width, height, mips, payload.Length );
 			if ( count == 0 )
 				throw new InvalidDataException( $"{name}: no complete mip level in {payload.Length} bytes" );
-			return new DdsFile { Width = width, Height = height, MipCount = count, Format = format, Data = payload[..size].ToArray() };
+			var chain = GC.AllocateUninitializedArray<byte>( size );
+			int source = 0, destination = size;
+			for ( int level = 0; level < count; level++ )
+			{
+				int levelSize = MipSize( format, Math.Max( 1, width >> level ), Math.Max( 1, height >> level ) );
+				destination -= levelSize;
+				payload.Slice( source, levelSize ).CopyTo( chain.AsSpan( destination ) );
+				source += levelSize;
+			}
+			return new DdsFile( chain ) { Width = width, Height = height, MipCount = count, Format = format };
 		}
 
-		bool rgb = (pfFlags & PixelFormatRgb) != 0 && (bitCount == 24 || bitCount == 32);
-		bool luminance = (pfFlags & PixelFormatLuminance) != 0 && (bitCount == 8 || bitCount == 16);
+		bool rgb = (pfFlags & PixelFormatRgb) != 0 && bitCount is 16 or 24 or 32;
+		bool luminance = (pfFlags & PixelFormatLuminance) != 0 && bitCount is 8 or 16;
 		if ( rgb || luminance )
 		{
 			int bytesPerPixel = bitCount / 8;
 			bool hasAlpha = (pfFlags & PixelFormatAlphaPixels) != 0 && aMask != 0;
-			int sourceTotal = 0, outputTotal = 0, count = 0;
-			for ( int level = 0, w = width, h = height; level < mips; level++, w = Math.Max( 1, w / 2 ), h = Math.Max( 1, h / 2 ) )
+			long sourceTotal = 0, outputTotal = 0;
+			int count = 0;
+			for ( int level = 0; level < mips; level++ )
 			{
-				if ( sourceTotal + w * h * bytesPerPixel > payload.Length ) break;
-				sourceTotal += w * h * bytesPerPixel;
-				outputTotal += w * h * 4;
+				long pixels = (long)Math.Max( 1, width >> level ) * Math.Max( 1, height >> level );
+				if ( sourceTotal + pixels * bytesPerPixel > payload.Length ) break;
+				sourceTotal += pixels * bytesPerPixel;
+				outputTotal += pixels * 4;
 				count++;
 			}
 			if ( count == 0 )
 				throw new InvalidDataException( $"{name}: no complete mip level in {payload.Length} bytes" );
+			if ( outputTotal > MaxDecodedSize )
+				throw new InvalidDataException( $"{name}: {outputTotal} decoded bytes is more than the {MaxDecodedSize} allowed" );
 
-			var output = new byte[outputTotal];
-			for ( int i = 0, o = 0; i < sourceTotal; i += bytesPerPixel, o += 4 )
+			var output = GC.AllocateUninitializedArray<byte>( (int)outputTotal );
+			var r = new Channel( rMask );
+			var g = luminance ? r : new Channel( gMask );
+			var b = luminance ? r : new Channel( bMask );
+			var a = hasAlpha ? new Channel( aMask ) : default;
+			int sourceAt = 0, outputEnd = output.Length;
+			for ( int level = 0; level < count; level++ )
 			{
-				uint pixel = bytesPerPixel switch
+				int pixels = Math.Max( 1, width >> level ) * Math.Max( 1, height >> level );
+				outputEnd -= pixels * 4;
+				var src = payload.Slice( sourceAt, pixels * bytesPerPixel );
+				var dst = output.AsSpan( outputEnd, pixels * 4 );
+				sourceAt += src.Length;
+
+				if ( bytesPerPixel == 4 && rMask == 0x00FF0000 && gMask == 0x0000FF00 && bMask == 0x000000FF && (!hasAlpha || aMask == 0xFF000000) )
 				{
-					4 => BinaryPrimitives.ReadUInt32LittleEndian( payload[i..] ),
-					3 => (uint)(payload[i] | payload[i + 1] << 8 | payload[i + 2] << 16),
-					2 => BinaryPrimitives.ReadUInt16LittleEndian( payload[i..] ),
-					_ => payload[i],
-				};
-				output[o] = Channel( pixel, rMask );
-				output[o + 1] = luminance ? output[o] : Channel( pixel, gMask );
-				output[o + 2] = luminance ? output[o] : Channel( pixel, bMask );
-				output[o + 3] = hasAlpha ? Channel( pixel, aMask ) : (byte)255;
+					// A8R8G8B8 / X8R8G8B8, by far the most common: a byte swizzle
+					for ( int i = 0, o = 0; o < dst.Length; i += 4, o += 4 )
+					{
+						dst[o] = src[i + 2]; dst[o + 1] = src[i + 1]; dst[o + 2] = src[i];
+						dst[o + 3] = hasAlpha ? src[i + 3] : (byte)255;
+					}
+					continue;
+				}
+
+				for ( int i = 0, o = 0; o < dst.Length; i += bytesPerPixel, o += 4 )
+				{
+					uint pixel = bytesPerPixel switch
+					{
+						4 => BinaryPrimitives.ReadUInt32LittleEndian( src[i..] ),
+						3 => (uint)(src[i] | src[i + 1] << 8 | src[i + 2] << 16),
+						2 => BinaryPrimitives.ReadUInt16LittleEndian( src[i..] ),
+						_ => src[i],
+					};
+					dst[o] = r.Expand( pixel );
+					dst[o + 1] = g.Expand( pixel );
+					dst[o + 2] = b.Expand( pixel );
+					dst[o + 3] = hasAlpha ? a.Expand( pixel ) : (byte)255;
+				}
 			}
-			return new DdsFile { Width = width, Height = height, MipCount = count, Format = DdsFormat.Rgba8, Data = output };
+			return new DdsFile( output ) { Width = width, Height = height, MipCount = count, Format = DdsFormat.Rgba8 };
 		}
 
 		throw new NotSupportedException( $"{name}: unsupported pixel format (flags 0x{pfFlags:X}, {bitCount} bit)" );
@@ -142,22 +214,31 @@ public sealed class DdsFile
 
 	static (int Count, int Size) AvailableMips( DdsFormat format, int width, int height, int mips, int available )
 	{
-		int total = 0, count = 0;
-		for ( int level = 0, w = width, h = height; level < mips; level++, w = Math.Max( 1, w / 2 ), h = Math.Max( 1, h / 2 ) )
+		long total = 0;
+		int count = 0;
+		for ( int level = 0; level < mips; level++ )
 		{
-			var size = MipSize( format, w, h );
+			var size = MipSize( format, Math.Max( 1, width >> level ), Math.Max( 1, height >> level ) );
 			if ( total + size > available ) break;
 			total += size;
 			count++;
 		}
-		return (count, total);
+		return (count, (int)total);
 	}
 
-	static byte Channel( uint pixel, uint mask )
+	/// <summary>One colour channel of an uncompressed pixel: its mask, shift and maximum, expanded to 0..255.</summary>
+	readonly struct Channel
 	{
-		if ( mask == 0 ) return 0;
-		int shift = System.Numerics.BitOperations.TrailingZeroCount( mask );
-		uint max = mask >> shift;
-		return (byte)(((pixel & mask) >> shift) * 255 / max);
+		readonly uint _mask, _max;
+		readonly int _shift;
+
+		public Channel( uint mask )
+		{
+			_mask = mask;
+			_shift = mask == 0 ? 0 : BitOperations.TrailingZeroCount( mask );
+			_max = mask >> _shift;
+		}
+
+		public byte Expand( uint pixel ) => _max == 0 ? (byte)0 : (byte)((ulong)((pixel & _mask) >> _shift) * 255 / _max);
 	}
 }

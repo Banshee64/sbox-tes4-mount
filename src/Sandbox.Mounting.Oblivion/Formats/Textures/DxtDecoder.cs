@@ -9,7 +9,7 @@ public static class DxtDecoder
 	public static byte[] DecodeTopLevel( DdsFile dds )
 	{
 		int width = dds.Width, height = dds.Height;
-		var src = dds.Data.AsSpan();
+		var src = dds.Level( 0 );
 		var rgba = new byte[width * height * 4];
 		if ( dds.Format == DdsFormat.Rgba8 )
 		{
@@ -21,13 +21,14 @@ public static class DxtDecoder
 		int blocksWide = Math.Max( 1, (width + 3) / 4 ), blocksHigh = Math.Max( 1, (height + 3) / 4 );
 		Span<byte> colors = stackalloc byte[16];
 		Span<byte> alpha = stackalloc byte[16];
+		Span<byte> palette = stackalloc byte[16];
 		for ( int by = 0; by < blocksHigh; by++ )
 		for ( int bx = 0; bx < blocksWide; bx++ )
 		{
 			var block = src.Slice( (by * blocksWide + bx) * blockBytes, blockBytes );
 			var colorBlock = dds.Format == DdsFormat.Dxt1 ? block : block[8..];
 			bool opaqueOnly = dds.Format != DdsFormat.Dxt1;
-			DecodeColors( colorBlock, colors, opaqueOnly, out var palette );
+			DecodeColors( colorBlock, colors, opaqueOnly, palette );
 
 			if ( dds.Format == DdsFormat.Dxt3 )
 				for ( int i = 0; i < 16; i++ )
@@ -47,10 +48,10 @@ public static class DxtDecoder
 		return rgba;
 	}
 
-	static void DecodeColors( ReadOnlySpan<byte> block, Span<byte> indices, bool fourColors, out byte[] palette )
+	static void DecodeColors( ReadOnlySpan<byte> block, Span<byte> indices, bool fourColors, Span<byte> palette )
 	{
 		ushort c0 = BinaryPrimitives.ReadUInt16LittleEndian( block ), c1 = BinaryPrimitives.ReadUInt16LittleEndian( block[2..] );
-		palette = new byte[16];
+		palette.Clear();
 		Expand( c0, palette, 0 ); Expand( c1, palette, 4 );
 		if ( fourColors || c0 > c1 )
 			for ( int k = 0; k < 3; k++ )
@@ -68,7 +69,7 @@ public static class DxtDecoder
 			indices[i] = (byte)((bits >> (2 * i)) & 3);
 	}
 
-	static void Expand( ushort c, byte[] palette, int o )
+	static void Expand( ushort c, Span<byte> palette, int o )
 	{
 		palette[o] = (byte)(((c >> 11) & 31) * 255 / 31);
 		palette[o + 1] = (byte)(((c >> 5) & 63) * 255 / 63);

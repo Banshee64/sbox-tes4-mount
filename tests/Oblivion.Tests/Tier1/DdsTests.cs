@@ -32,6 +32,10 @@ public class DdsTests
 		Assert.All( upload[4..20], b => Assert.Equal( 2, b ) );
 		Assert.All( upload[20..84], b => Assert.Equal( 1, b ) );
 		Assert.All( upload[84..], b => Assert.Equal( 0, b ) );
+		Assert.All( dds.Level( 0 ).ToArray(), b => Assert.Equal( 0, b ) );
+		Assert.All( dds.Level( 3 ).ToArray(), b => Assert.Equal( 3, b ) );
+		Assert.Equal( 0, dds.Data[0] );
+		Assert.Equal( 3, dds.Data[^1] );
 	}
 
 	[Fact]
@@ -64,5 +68,39 @@ public class DdsTests
 	public void RejectsUnknownFormats()
 	{
 		Assert.Throws<NotSupportedException>( () => DdsFile.Read( TestFiles.DdsHeader( 4, 4, 1, "ATI2" ).Concat( new byte[16] ).ToArray() ) );
+	}
+
+	[Fact]
+	public void ConvertsA4R4G4B4ToRgba()
+	{
+		var header = TestFiles.DdsHeader( 1, 1, 1, bitCount: 16, r: 0x0F00, g: 0x00F0, b: 0x000F, a: 0xF000 );
+		var dds = DdsFile.Read( header.Concat( new byte[] { 0x4C, 0xF8 } ).ToArray() ); // A F, R 8, G 4, B C
+		Assert.Equal( new byte[] { 136, 68, 204, 255 }, dds.Data );
+	}
+
+	[Fact]
+	public void ConvertsR5G6B5ToRgba()
+	{
+		var header = TestFiles.DdsHeader( 2, 1, 1, bitCount: 16, r: 0xF800, g: 0x07E0, b: 0x001F );
+		var dds = DdsFile.Read( header.Concat( new byte[] { 0x1F, 0xF8, 0xE0, 0x07 } ).ToArray() ); // magenta, green
+		Assert.Equal( new byte[] { 255, 0, 255, 255, 0, 255, 0, 255 }, dds.Data );
+	}
+
+	[Fact]
+	public void LimitsTheMipCountToTheChainDownToOnePixel()
+	{
+		// 4x4 DXT1 declaring 1000 mips, with bytes for four 8-byte levels: only 4x4, 2x2 and 1x1 exist
+		var dds = DdsFile.Read( TestFiles.DdsHeader( 4, 4, 1000, "DXT1" ).Concat( new byte[32] ).ToArray() );
+		Assert.Equal( 3, dds.MipCount );
+		Assert.Equal( 24, dds.MipsSmallestFirst().Length );
+		Assert.Equal( 3, DdsFile.MaxMips( 4, 4 ) );
+		Assert.Equal( 13, DdsFile.MaxMips( 4096, 1 ) );
+	}
+
+	[Fact]
+	public void RejectsSizesPastTheLimit()
+	{
+		Assert.Throws<InvalidDataException>( () => DdsFile.Read( TestFiles.DdsHeader( 32768, 4, 1, "DXT1" ).Concat( new byte[64] ).ToArray() ) );
+		Assert.Throws<InvalidDataException>( () => DdsFile.Read( TestFiles.DdsHeader( 4, -4, 1, "DXT1" ).Concat( new byte[64] ).ToArray() ) );
 	}
 }
