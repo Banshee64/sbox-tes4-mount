@@ -61,7 +61,8 @@ static class ActorModels
 	/// hair and eye textures); and optionally the bone a rigid part goes under, with a rotation (face parts: Bip01 Head, Y −90°).
 	/// </summary>
 	public readonly record struct PartSource( string Path, Func<NifMeshPart, string> Texture = null, string AttachBone = null, float[] AttachRotation = null,
-		System.Numerics.Vector3? HairTint = null, Func<NifFile, FaceShapes> Morph = null, string FaceTint = null, string NormalMap = null );
+		System.Numerics.Vector3? HairTint = null, Func<NifFile, FaceShapes> Morph = null, string FaceTint = null, string NormalMap = null,
+		string Feature = null );
 
 	/// <summary>A FaceGen part's facial shapes: per shape, an offset per vertex of <paramref name="Data"/>, in the NIF's space.</summary>
 	public sealed record FaceShapes( NifGeometryData Data, List<(string Name, System.Numerics.Vector3[] Offsets)> Shapes );
@@ -170,13 +171,12 @@ static class ActorModels
 					};
 				}
 				// where the eyes and mouth are, for the faceposer's close-up and handles
-				var file = System.IO.Path.GetFileNameWithoutExtension( source.Path.Replace( '\\', '/' ) ).ToLowerInvariant(); // archive paths use \, which Linux doesn't split on
-				if ( vertices.Length > 0 && (file.StartsWith( "eye" ) || file.StartsWith( "mouth" )) )
+				if ( vertices.Length > 0 && source.Feature is "eye" or "mouth" )
 				{
 					var centre = Vector3.Zero;
 					foreach ( var v in vertices ) centre += v.Position;
 					centre /= vertices.Length;
-					if ( file.StartsWith( "eye" ) ) actor.Eyes.Add( centre ); else actor.Mouth = centre;
+					if ( source.Feature == "eye" ) actor.Eyes.Add( centre ); else actor.Mouth = centre;
 				}
 				actor.Parts.Add( new PreparedActor.Part( prepared, vertices,
 					faceShapes is not null && part.Data == faceShapes.Data ? Morphs( faceShapes, part.Data.Vertices, vertices ) : null ) );

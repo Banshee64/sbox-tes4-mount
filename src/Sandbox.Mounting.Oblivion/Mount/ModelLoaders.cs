@@ -445,7 +445,8 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 					? global::Oblivion.Formats.FaceGen.FaceGenAge.Texture( texture, npc.Female, control.Age( npc.FaceSymmetric, race.FaceSymmetric ), p => mount.Archives.TryGet( p, out _ ), "_n" )
 					: null;
 				parts.Add( new ActorModels.PartSource( model, shape => mount.Archives.TryGet( chosen, out _ ) ? chosen : null, "Bip01 Head", FaceGenTurn( mount, model ),
-					null, Morph( mount, model, faceSym, faceAsym ), faceTint, normal ) );
+					null, Morph( mount, model, faceSym, faceAsym ), faceTint, normal,
+					index switch { 3 => "mouth", 7 or 8 => "eye", _ => null } ) ); // the race's head part slots
 			}
 		}
 		if ( !hairCovered )
