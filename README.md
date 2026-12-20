@@ -13,6 +13,15 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | Weapons | Early work in progress: NPCs' melee weapons only |
 | Other worldspaces and interior cells | Not implemented |
 
+## Screenshots
+
+| | |
+|---|---|
+| ![The Imperial City across Lake Rumare, with an airboat from the Half-Life 2 mount](docs/screenshots/lake-rumare-imperial-city.jpg) | ![The Imperial City walls and the White-Gold Tower](docs/screenshots/imperial-city-walls.jpg) |
+| Lake Rumare and the Imperial City, with the game's water, sky and distant land (and an airboat from s&box's Half-Life 2 mount) | On the Imperial City walls |
+| ![A wooden bridge over a river among wooded hills](docs/screenshots/river-bridge-hills.jpg) | ![A wayshrine overlooking the forest, the White-Gold Tower in the haze](docs/screenshots/shrine-view-white-gold-tower.jpg) |
+| A river crossing: streamed terrain, objects and SpeedTree trees | A wayshrine above the forest, the White-Gold Tower in the distance haze |
+
 ## Status
 
 ✅ means seen working in game; 🚧 means partly done.
