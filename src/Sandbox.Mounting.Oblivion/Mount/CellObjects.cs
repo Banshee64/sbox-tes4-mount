@@ -456,8 +456,20 @@ static class CellObjects
 	public static PreparedModel PrepareTreeForBrowsing( OblivionMount mount, TreeRecord tree ) =>
 		GetPreparedTree( mount, tree, tree.Seeds.Length > 0 ? tree.Seeds[0] : 0 ) is { IsDrawn: true } model ? model : null;
 
-	/// <summary>Builds a prepared model as a mounted resource named <paramref name="name"/> (main thread).</summary>
-	public static Model BuildForBrowsing( OblivionMount mount, PreparedModel prepared, string name ) => BuildModel( mount, prepared, name );
+	/// <summary>
+	/// Builds a prepared model as a mounted resource named <paramref name="name"/> (main thread). One the game gives no
+	/// collision gets a convex hull around what it draws, so a prop spawned from it rests on the ground instead of falling
+	/// through (placed in the world it keeps none, as in the game).
+	/// </summary>
+	public static Model BuildForBrowsing( OblivionMount mount, PreparedModel prepared, string name )
+	{
+		if ( prepared.HasCollision )
+			return BuildModel( mount, prepared, name );
+		var points = prepared.Parts.SelectMany( p => p.Indices.Select( i => p.Vertices[i].Position ) )
+			.Concat( prepared.Leaves.SelectMany( l => l.Vertices.Select( v => v.Position ) ) )
+			.Distinct().ToArray();
+		return BuildModel( mount, prepared, name, points.Length >= 4 ? points : null );
+	}
 
 	static PreparedModel GetPreparedPath( OblivionMount mount, string archivePath ) =>
 		_prepared.GetOrAdd( archivePath, p => new Lazy<PreparedModel>( () => PrepareModel( mount, p ) ) ).Value;
@@ -471,7 +483,7 @@ static class CellObjects
 		return model;
 	}
 
-	static Model BuildModel( OblivionMount mount, PreparedModel prepared, string name )
+	static Model BuildModel( OblivionMount mount, PreparedModel prepared, string name, Vector3[] fallbackHull = null )
 	{
 		var builder = Model.Builder.WithName( name );
 		foreach ( var part in prepared.Parts )
@@ -506,6 +518,8 @@ static class CellObjects
 				builder.AddCollisionCapsule( OblivionUnits.ToSbox( a ), OblivionUnits.ToSbox( b ), radius * s );
 		}
 
+		if ( fallbackHull is not null )
+			builder.AddCollisionHull( fallbackHull );
 		return builder.Create();
 	}
 
