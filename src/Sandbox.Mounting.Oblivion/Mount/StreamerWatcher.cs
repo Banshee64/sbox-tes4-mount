@@ -106,12 +106,33 @@ static class StreamerWatcher
 			}
 		}
 
-		try { AttachSkySettings( Game.ActiveScene ); }
-		catch ( Exception e )
+		// The sky setting and menu go in the game's scenes: the Oblivion world, and any scene with the sandbox's settings
+		// bar. Found in the scene list, as Game.ActiveScene can be empty here (it was, in Tamriel: nothing attached).
+		var targets = scenes.Where( s => s is not null && s.IsValid() && !s.IsEditor && !_skyGaveUp.Contains( s ) ).ToList();
+		if ( Game.ActiveScene is { } activeScene && activeScene.IsValid() && !activeScene.IsEditor && !targets.Contains( activeScene ) )
+			targets.Add( activeScene );
+		foreach ( var scene in targets )
 		{
-			if ( !_skyFailed ) log.Info( $"Oblivion: couldn't attach the sky settings: {e}" );
-			_skyFailed = true;
+			try
+			{
+				if ( FindWorldRoot( scene ) is null && !MenuBarBridge.HasMenuBar( scene ) )
+				{
+					// not a game scene (yet): look again for a while, then leave it be (effect scenes and the like)
+					var n = _skyLooks.GetValueOrDefault( scene ) + 1;
+					_skyLooks[scene] = n;
+					if ( n > 40 ) { _skyGaveUp.Add( scene ); _skyLooks.Remove( scene ); }
+					continue;
+				}
+				AttachSkySettings( scene );
+			}
+			catch ( Exception e )
+			{
+				if ( !_skyFailed ) log.Info( $"Oblivion: couldn't attach the sky settings: {e}" );
+				_skyFailed = true;
+			}
 		}
+		_skyGaveUp.RemoveWhere( s => !s.IsValid() );
+		foreach ( var gone in _skyLooks.Keys.Where( s => !s.IsValid() ).ToList() ) _skyLooks.Remove( gone );
 
 		// Diagnostics: whenever the active scene changes, say what it holds.
 		var active = Game.ActiveScene;
@@ -125,8 +146,10 @@ static class StreamerWatcher
 
 	static Scene _lastActive;
 	static bool _skyFailed;
-	static Scene _menuScene;
-	static int _menuTries;
+	static readonly HashSet<Scene> _menuDone = new();
+	static readonly Dictionary<Scene, int> _menuTries = new();
+	static readonly HashSet<Scene> _skyGaveUp = new();
+	static readonly Dictionary<Scene, int> _skyLooks = new();
 
 	/// <summary>
 	/// Gives the active scene (any map, not just Oblivion's) the sky setting's controller and the Oblivion menu on the
@@ -140,21 +163,22 @@ static class StreamerWatcher
 		var log = Sandbox.Internal.GlobalGameNamespace.Log;
 		var go = scene.Children.FirstOrDefault( c => c.Name == OblivionSkyController.ObjectName );
 		// the menu is retried every scan until the game's settings bar is there (its GameManager can come after the map)
-		if ( go is not null && (ReferenceEquals( _menuScene, scene ) || _menuTries > 40) )
+		if ( go is not null && (_menuDone.Contains( scene ) || _menuTries.GetValueOrDefault( scene ) > 40) )
 			return;
 		using ( scene.Push() )
 		{
 			if ( go is null )
 			{
-				_menuTries = 0;
+				_menuTries[scene] = 0;
+				log.Info( $"Oblivion: sky setting added to scene '{scene.Name}'" );
 				go = new GameObject( true, OblivionSkyController.ObjectName );
 				go.Flags |= GameObjectFlags.Hidden | GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 				try { AddHidden<OblivionSkyController>( go ); }
 				catch ( Exception e ) { log.Info( $"Oblivion: couldn't add the sky setting: {e.Message} [{e}]" ); }
 			}
-			_menuTries++;
-			if ( _menuTries == 1 || _menuTries % 10 == 0 )
-				log.Info( $"Oblivion: settings menu, try {_menuTries} in scene '{scene.Name}'" );
+			int tries = _menuTries[scene] = _menuTries.GetValueOrDefault( scene ) + 1;
+			if ( tries == 1 || tries % 10 == 0 )
+				log.Info( $"Oblivion: settings menu, try {tries} in scene '{scene.Name}'" );
 
 			try
 			{
@@ -163,10 +187,10 @@ static class StreamerWatcher
 					typeof( StreamerWatcher ).GetMethod( nameof( AddHidden ), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic )
 						.MakeGenericMethod( listener ).Invoke( null, [go] );
 					MenuBarBridge.RebuildSettingsBars( scene );
-					_menuScene = scene;
-					log.Info( $"Oblivion: added the Oblivion settings menu to scene '{scene.Name}' (try {_menuTries})" );
+					_menuDone.Add( scene );
+					log.Info( $"Oblivion: added the Oblivion settings menu to scene '{scene.Name}' (try {tries})" );
 				}
-				else if ( _menuTries > 40 )
+				else if ( tries > 40 )
 					log.Info( $"Oblivion: scene '{scene.Name}' has no settings bar (no {MenuBarBridge.InterfaceName}); the sky settings are the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle" );
 			}
 			catch ( Exception e )

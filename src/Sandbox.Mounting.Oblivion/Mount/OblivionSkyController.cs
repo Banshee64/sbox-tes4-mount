@@ -48,7 +48,10 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	protected override void OnUpdate()
 	{
 		var mount = OblivionMount.Current;
-		if ( mount is null || Scene is null || !ReferenceEquals( Scene, Game.ActiveScene ) )
+		// only the game's current scene (Game.ActiveScene can be empty from the mount: then any scene it was added to)
+		if ( mount is null || Scene is null || !Scene.IsValid() )
+			return;
+		if ( Game.ActiveScene is { } active && active.IsValid() && !ReferenceEquals( Scene, active ) )
 			return;
 
 		// A new map: the sky setting goes back to that map's default

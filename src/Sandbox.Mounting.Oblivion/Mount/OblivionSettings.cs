@@ -154,6 +154,10 @@ static class MenuBarBridge
 			.SelectMany( a => { try { return a.GetExportedTypes(); } catch { return Type.EmptyTypes; } } )
 			.FirstOrDefault( IsMenuBarEvent );
 
+	/// <summary>Whether a component in the scene provides the game's settings bar (the sandbox's GameManager).</summary>
+	public static bool HasMenuBar( Scene scene ) =>
+		scene.GetAllComponents<Component>().Any( c => c.GetType().GetInterfaces().Any( IsMenuBarEvent ) );
+
 	static bool IsMenuBarEvent( Type i ) =>
 		i.IsInterface && i.Name == InterfaceName && i.GetMethod( "PopulateMenuBar" ) is { } m && m.GetParameters().Length == 1;
 
