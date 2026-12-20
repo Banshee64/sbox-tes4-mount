@@ -144,6 +144,8 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		}
 		if ( Creature is null ) return;
 
+		// the kill feed and anything else naming it: the game's name for it (FULL), as other NPCs show theirs
+		if ( !string.IsNullOrWhiteSpace( Creature.Name ) ) DisplayName = Creature.Name;
 		ApplySpeeds();
 	}
 
@@ -153,8 +155,10 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	/// The game's movement speeds as its creatures actually cover ground. A high-process actor moves by its animation's root
 	/// motion, the group's travel per second times a multiplier set so the walk group goes at the walk or run speed
 	/// (Actor::SetAnimationMoveSpeed: a creature measures every movement group against its forward group), then times the
-	/// actor's scale (Animation::Update: movementDelta *= GetScale()). So a creature walks at walk speed × scale and runs at
-	/// run speed × (fastforward travel ÷ forward travel) × scale; a half-size mud crab covers half the ground its stats say.
+	/// actor's scale (Animation::Update: movementDelta *= GetScale()). Running, a creature's multiplier still comes from its
+	/// walk speed (Actor::SetAnimationMoveSpeed: "if (GetActorType()) fspeed = GetRunSpeed(); else fspeed = GetWalkSpeed();",
+	/// type 0 being a creature): the run formula is only for characters. So a creature walks at walk speed × scale and runs
+	/// at walk speed × (fastforward travel ÷ forward travel) × scale, at walking pace if it has no fastforward group.
 	/// Walking unless a package says run (the layer runs beyond RunDistance).
 	/// </summary>
 	void ApplySpeeds()
@@ -162,13 +166,17 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		if ( Creature is null || GetComponent<NavigationLayer>() is not { } navigation ) return;
 		var anims = _speeds ?? ActorLocomotion.Get( Renderer?.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer?.Model?.Name );
 		float walk = OblivionActors.Movement.CreatureWalk( Creature.Speed );
-		float run = OblivionActors.Movement.Run( walk, Creature.Combat );
 		float forwardTravel = anims?.GetValueOrDefault( "forward" ) ?? 0, fastTravel = anims?.GetValueOrDefault( "fastforward" ) ?? 0;
 		float runRatio = forwardTravel > 0 && fastTravel > 0 ? fastTravel / forwardTravel : 1;
 		float scale = Scale;
 		navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
-		navigation.RunSpeed = run * runRatio * scale * OblivionUnits.Scale;
+		navigation.RunSpeed = walk * runRatio * scale * OblivionUnits.Scale;
 		navigation.RunDistance = float.MaxValue;
+		if ( GetComponent<NavMeshAgent>() is { } agent )
+		{
+			agent.MaxSpeed = Math.Max( navigation.WalkSpeed, navigation.RunSpeed );
+			agent.Acceleration = Math.Max( agent.MaxSpeed * 2, 100 );
+		}
 		_speedsAppliedFor = anims;
 	}
 

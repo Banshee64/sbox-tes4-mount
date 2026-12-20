@@ -86,7 +86,12 @@ static class StreamerWatcher
 			}
 		}
 
-		AttachSkySettings( Game.ActiveScene );
+		try { AttachSkySettings( Game.ActiveScene ); }
+		catch ( Exception e )
+		{
+			if ( !_skyFailed ) log.Warning( e, $"Oblivion: couldn't attach the sky settings: {e}" );
+			_skyFailed = true;
+		}
 
 		// Diagnostics: whenever the active scene changes, say what it holds.
 		var active = Game.ActiveScene;
@@ -99,11 +104,13 @@ static class StreamerWatcher
 	}
 
 	static Scene _lastActive;
+	static bool _skyFailed;
 
 	/// <summary>
 	/// Gives the active scene (any map, not just Oblivion's) the sky setting's controller and the Oblivion menu on the
 	/// sandbox's settings bar, on a hidden, unsaved object.
 	/// </summary>
+	[System.Runtime.CompilerServices.MethodImpl( System.Runtime.CompilerServices.MethodImplOptions.NoInlining )]
 	static void AttachSkySettings( Scene scene )
 	{
 		if ( scene is null || !scene.IsValid() || scene.IsEditor )
