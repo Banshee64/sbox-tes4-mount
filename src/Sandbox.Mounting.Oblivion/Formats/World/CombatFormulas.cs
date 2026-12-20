@@ -99,7 +99,7 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 	}
 
 	/// <summary>The fatigue multiplier on damage (CalcFatigueMult), fatigue as a fraction of its maximum.</summary>
-	public float FatigueMult( float fatigueFraction = 1 ) => S( "fFatigueBase", 1.25f ) - (1 - fatigueFraction) * S( "fFatigueMult", 0.5f );
+	public float FatigueMult( float fatigueFraction = 1 ) => GamePlay.FatigueMult( settings, fatigueFraction );
 
 	/// <summary>Creature::GetAttackDamage: a creature's unarmed blow.</summary>
 	public float CreatureAttackDamage( CreatureRecord creature, float fatigueFraction = 1, int playerLevel = 1 ) =>
@@ -113,11 +113,10 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 	/// <summary>An actor's reach (game units): a creature's as Creature::GetReach, a character's unarmed one as Actor::GetReach
 	/// (fCombatDistance × fHandReachMult, not scaled).</summary>
 	public float Reach( ActorStats actor, float scale ) =>
-		actor?.Creature is { } c ? Reach( c, scale ) : S( "fCombatDistance", 128 ) * S( "fHandReachMult", 0.5f );
+		actor?.Creature is { } c ? Reach( c, scale ) : GamePlay.UnarmedReach( settings );
 
 	/// <summary>GamePlayFormulas::GetLuckModifiedSkill: skill + luck × fActorLuckSkillMult + iActorLuckSkillBase, within 0-100.</summary>
-	public float LuckModifiedSkill( int skill, int luck ) =>
-		Math.Clamp( skill + luck * S( "fActorLuckSkillMult", 0.4f ) + S( "iActorLuckSkillBase", -20 ), 0, 100 );
+	public float LuckModifiedSkill( int skill, int luck ) => GamePlay.LuckModifiedSkill( settings, skill, luck );
 
 	/// <summary>
 	/// CombatFormulas::CalcHandToHandDamage, the health damage of a character's unarmed blow: (strength (≤100) ÷ 100 ×

@@ -4,6 +4,27 @@ using System.Collections.Generic;
 namespace Oblivion.Formats.World;
 
 /// <summary>
+/// The GamePlayFormulas the combat and weapon rules share, with the plugin's game settings (null: the game's defaults).
+/// </summary>
+public static class GamePlay
+{
+	static float S( IReadOnlyDictionary<string, float> settings, string name, float fallback ) =>
+		settings is not null && settings.TryGetValue( name, out var v ) ? v : fallback;
+
+	/// <summary>GamePlayFormulas::GetLuckModifiedSkill: skill + (luck × fActorLuckSkillMult + iActorLuckSkillBase), within 0..100.</summary>
+	public static float LuckModifiedSkill( IReadOnlyDictionary<string, float> settings, int skill, int luck ) =>
+		Math.Max( Math.Min( skill + (luck * S( settings, "fActorLuckSkillMult", 0.4f ) + S( settings, "iActorLuckSkillBase", -20 )), 100.0f ), 0.0f );
+
+	/// <summary>GamePlayFormulas::CalcFatigueMult: fFatigueBase − (1 − fatigue fraction) × fFatigueMult.</summary>
+	public static float FatigueMult( IReadOnlyDictionary<string, float> settings, float fatigueFraction = 1 ) =>
+		S( settings, "fFatigueBase", 1.25f ) - (1.0f - fatigueFraction) * S( settings, "fFatigueMult", 0.5f );
+
+	/// <summary>Actor::GetReach without a weapon: fCombatDistance × fHandReachMult (game units, before scale).</summary>
+	public static float UnarmedReach( IReadOnlyDictionary<string, float> settings ) =>
+		S( settings, "fCombatDistance", 128.0f ) * S( settings, "fHandReachMult", 0.5f );
+}
+
+/// <summary>
 /// The game's weapon and armor formulas for characters, ported from CombatFormulas (CalcWeaponDamage, CalcWeaponScore,
 /// ChooseMeleeWeapon, ChooseMeleeMagic, CalcArmorRating, CalcBlock, CalcWeaponReach, CalcFatigueAttacking, CalcDamageToWeapon,
 /// CalcDamageToArmor), GamePlayFormulas (GetLuckModifiedSkill, CalcFatigueMult), ItemChange::GetModifiedAttackDamage /
@@ -32,12 +53,11 @@ public sealed class WeaponFormulas( IReadOnlyDictionary<string, float> settings 
 	/// <summary>TESObjectARMO::GetArmorSkill: heavy armor (BMDT flag 0x80) trains Heavy Armor, the rest Light Armor.</summary>
 	public static int ArmorSkillFor( ArmorRecord armor ) => armor.Heavy ? NpcStats.HeavyArmor : NpcStats.LightArmor;
 
-	/// <summary>GamePlayFormulas::GetLuckModifiedSkill: skill + luck × fActorLuckSkillMult + iActorLuckSkillBase, within 0..100.</summary>
-	public float LuckModifiedSkill( int skill, int luck ) =>
-		Math.Max( Math.Min( skill + (luck * S( "fActorLuckSkillMult", 0.4f ) + S( "iActorLuckSkillBase", -20 )), 100.0f ), 0.0f );
+	/// <summary>GamePlayFormulas::GetLuckModifiedSkill (<see cref="GamePlay.LuckModifiedSkill"/>).</summary>
+	public float LuckModifiedSkill( int skill, int luck ) => GamePlay.LuckModifiedSkill( settings, skill, luck );
 
-	/// <summary>GamePlayFormulas::CalcFatigueMult: fFatigueBase − (1 − fatigue fraction) × fFatigueMult.</summary>
-	public float FatigueMult( float fatigueFraction = 1 ) => S( "fFatigueBase", 1.25f ) - (1.0f - fatigueFraction) * S( "fFatigueMult", 0.5f );
+	/// <summary>GamePlayFormulas::CalcFatigueMult (<see cref="GamePlay.FatigueMult"/>).</summary>
+	public float FatigueMult( float fatigueFraction = 1 ) => GamePlay.FatigueMult( settings, fatigueFraction );
 
 	/// <summary>
 	/// CombatFormulas::CalcWeaponDamage: damage × fDamageWeaponMult × (condition × fDamageWeaponConditionMult + base)
@@ -239,7 +259,7 @@ public sealed class WeaponFormulas( IReadOnlyDictionary<string, float> settings 
 	/// without a weapon Actor::GetReach (fCombatDistance × fHandReachMult), × the attacker's scale.
 	/// </summary>
 	public float Reach( WeaponRecord weapon, float scale = 1 ) =>
-		S( "fCombatDistance", 128.0f ) * (weapon is null ? S( "fHandReachMult", 0.5f ) : weapon.Reach) * scale;
+		(weapon is null ? GamePlay.UnarmedReach( settings ) : S( "fCombatDistance", 128.0f ) * weapon.Reach) * scale;
 
 	/// <summary>
 	/// A weapon's attack speed: DATA speed, the multiplier the attack animations play at (1 normal). The game has no formula

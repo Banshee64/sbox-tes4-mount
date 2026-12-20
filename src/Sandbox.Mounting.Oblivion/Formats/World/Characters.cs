@@ -60,7 +60,9 @@ public static class Characters
 	static string Mesh( string path ) => string.IsNullOrWhiteSpace( path ) ? null : ("meshes\\" + path.Replace( '/', '\\' ).TrimStart( '\\' )).ToLowerInvariant();
 	static string Texture( string path ) => string.IsNullOrWhiteSpace( path ) ? null : ("textures\\" + path.Replace( '/', '\\' ).TrimStart( '\\' )).ToLowerInvariant();
 
-	public static CharacterData Read( PluginFile plugin )
+	/// <param name="items">The plugin's items, when already read (<see cref="Equipment.Read"/>): the wearables come from its
+	/// armor and clothing rather than reading ARMO and CLOT again.</param>
+	public static CharacterData Read( PluginFile plugin, ItemData items = null )
 	{
 		var data = new CharacterData();
 		foreach ( var record in Records( plugin, RACE ) ) data.Races[record.FormId] = ReadRace( record );
@@ -68,26 +70,34 @@ public static class Characters
 			data.Hairs[record.FormId] = (Mesh( record.Find( MODL )?.AsString() ), Texture( record.Find( ICON )?.AsString() ));
 		foreach ( var record in Records( plugin, EYES ) )
 			if ( Texture( record.Find( ICON )?.AsString() ) is { } eyes ) data.Eyes[record.FormId] = eyes;
-		foreach ( var type in new[] { ARMO, CLOT } )
-			foreach ( var record in Records( plugin, type ) )
-			{
-				if ( record.Find( BMDT ) is not { Data.Length: >= 2 } bmdt ) continue;
-				var male = Mesh( record.Find( MODL )?.AsString() );
-				if ( male is null ) continue;
-				data.Wearables[record.FormId] = new WearableRecord( record.FormId, record.EditorId, (ushort)(bmdt.AsUInt32() & 0xFFFF), male, Mesh( record.Find( MOD3 )?.AsString() ) );
-			}
+		// ARMO and CLOT as Equipment reads them (BMDT's slots, read into a zeroed BIPED_MODEL); those without a worn model
+		// have nothing to show
+		foreach ( var armor in (items?.Armor ?? Equipment.ReadArmor( plugin )).Values )
+			if ( Mesh( armor.MaleModel ) is { } male )
+				data.Wearables[armor.FormId] = new WearableRecord( armor.FormId, armor.EditorId, armor.Slots, male, Mesh( armor.FemaleModel ) );
 		foreach ( var record in Records( plugin, NPC_ ) )
 		{
-			var items = record.Subrecords.Where( s => s.Type == CNTO && s.Data.Length >= 8 ).Select( s => (s.AsUInt32(), s.AsInt32( 4 )) ).ToArray();
+			var contents = record.Subrecords.Where( s => s.Type == CNTO && s.Data.Length >= 8 ).Select( s => (s.AsUInt32(), s.AsInt32( 4 )) ).ToArray();
 			bool female = record.Find( ACBS ) is { Data.Length: >= 4 } acbs && (acbs.AsUInt32() & 1) != 0;
+			// form IDs and the hair colour read into zeroed fields, as the game's GetChunkData does: a short one doesn't throw
 			data.Npcs[record.FormId] = new NpcRecord( record.FormId, record.EditorId, record.Find( FULL )?.AsString(),
 				Mesh( record.Find( MODL )?.AsString() ) ?? DefaultSkeleton, female,
-				record.Find( RNAM )?.AsUInt32() ?? 0, record.Find( HNAM )?.AsUInt32() ?? 0, record.Find( ENAM )?.AsUInt32() ?? 0,
-				items, Creatures.List( record.Find( KFFZ ) ).Select( p => AnimationFolder + "specialanims\\" + p ).ToArray(),
-				record.Find( HCLR ) is { Data.Length: >= 3 } hclr ? hclr.AsUInt32() & 0xFFFFFF : 0x808080,
+				U32( record.Find( RNAM ) ), U32( record.Find( HNAM ) ), U32( record.Find( ENAM ) ),
+				contents, Creatures.List( record.Find( KFFZ ) ).Select( p => AnimationFolder + "specialanims\\" + p ).ToArray(),
+				record.Find( HCLR ) is { Data.Length: >= 3 } hclr ? U32( hclr ) & 0xFFFFFF : 0x808080,
 				Floats( record.Find( FGGS ) ), Floats( record.Find( FGGA ) ) );
 		}
 		return data;
+	}
+
+	/// <summary>A subrecord's first four bytes as a little-endian u32, zero-padded when shorter; 0 when absent.</summary>
+	static uint U32( Subrecord? sub )
+	{
+		if ( sub is not { } s ) return 0;
+		Span<byte> b = stackalloc byte[4];
+		b.Clear();
+		s.Span[..Math.Min( s.Span.Length, 4 )].CopyTo( b );
+		return System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian( b );
 	}
 
 	static IEnumerable<PluginRecord> Records( PluginFile plugin, uint type )

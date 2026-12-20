@@ -80,9 +80,10 @@ public static class NpcStatsReader
 	/// <summary>SKIL DATA (SKILL_DATA): governing attribute and specialization.</summary>
 	readonly record struct SkillStats( int Attribute, int Specialization );
 
-	public static Dictionary<uint, NpcStats> Read( PluginFile plugin, int playerLevel = 1 )
+	/// <param name="settings">The plugin's game settings when already read (<see cref="GameSettings.ReadFloats"/>).</param>
+	public static Dictionary<uint, NpcStats> Read( PluginFile plugin, int playerLevel = 1, IReadOnlyDictionary<string, float> settings = null )
 	{
-		var settings = GameSettings.ReadFloats( plugin );
+		settings ??= GameSettings.ReadFloats( plugin );
 		float Get( string name, float fallback ) => settings.TryGetValue( name, out var v ) ? v : fallback;
 		var s = new Settings(
 			Get( "fAttributeClassPrimaryBonus", 5.0f ), Get( "fAttributeClassSecondaryBonus", 5.0f ),

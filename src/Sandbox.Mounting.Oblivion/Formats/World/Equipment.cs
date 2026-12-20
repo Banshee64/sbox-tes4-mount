@@ -123,10 +123,11 @@ public static class Equipment
 		return buffer;
 	}
 
-	public static ItemData Read( PluginFile plugin )
+	/// <param name="settings">The plugin's game settings when already read (<see cref="GameSettings.ReadFloats"/>).</param>
+	public static ItemData Read( PluginFile plugin, IReadOnlyDictionary<string, float> settings = null )
 	{
 		var data = new ItemData();
-		var settings = GameSettings.ReadFloats( plugin );
+		settings ??= GameSettings.ReadFloats( plugin );
 		data.Settings = settings;
 		data.LevelDifferenceMax = settings.TryGetValue( "iLevItemLevelDifferenceMax", out var ldm ) ? (int)ldm : 0;
 
@@ -138,8 +139,7 @@ public static class Equipment
 		}
 
 		foreach ( var r in Records( plugin, WEAP ) ) data.Weapons[r.FormId] = ReadWeapon( r );
-		foreach ( var r in Records( plugin, ARMO ) ) data.Armor[r.FormId] = ReadBiped( r, false );
-		foreach ( var r in Records( plugin, CLOT ) ) data.Armor[r.FormId] = ReadBiped( r, true );
+		foreach ( var (id, armor) in ReadArmor( plugin ) ) data.Armor[id] = armor;
 		foreach ( var r in Records( plugin, AMMO ) ) data.Ammo[r.FormId] = ReadAmmo( r );
 		foreach ( var r in Records( plugin, LVLI ) ) data.Leveled[r.FormId] = ReadLeveled( r, data.Items );
 		ReadEnchantments( plugin, settings, data.Enchantments );
@@ -182,6 +182,15 @@ public static class Equipment
 		// TESObjectWEAP::Load: "Clearing invalid type" (the char compares signed)
 		if ( type >= 6 ) type = 0;
 		return new WeaponRecord( r.FormId, editorId, name, model, type, speed, reach, damage, health, weight, value, flags, enchantment );
+	}
+
+	/// <summary>Only the plugin's armor and clothing (ARMO, CLOT), as <see cref="Read"/> reads them.</summary>
+	public static Dictionary<uint, ArmorRecord> ReadArmor( PluginFile plugin )
+	{
+		var armor = new Dictionary<uint, ArmorRecord>();
+		foreach ( var r in Records( plugin, ARMO ) ) armor[r.FormId] = ReadBiped( r, false );
+		foreach ( var r in Records( plugin, CLOT ) ) armor[r.FormId] = ReadBiped( r, true );
+		return armor;
 	}
 
 	static ArmorRecord ReadBiped( PluginRecord r, bool clothing )
@@ -417,9 +426,18 @@ public static class Equipment
 	/// reached (the level itself, or with "calculate from all levels" the level less iLevItemLevelDifferenceMax, or -1 when
 	/// that is 0, which keeps every entry). One of the last run and everything after it up to the level is picked at random.
 	/// Quirks kept: entries of level 0 never start a run, so a list of only level-0 entries yields nothing.
+	/// Lists nested deeper than <see cref="MaxLeveledDepth"/> (a list that holds itself) yield nothing.
 	/// </summary>
-	public static (uint Form, int Count) CalculateCurrentForm( ItemData data, LeveledItemList list, int level, bool recurse, Random random )
+	public static (uint Form, int Count) CalculateCurrentForm( ItemData data, LeveledItemList list, int level, bool recurse, Random random ) =>
+		CalculateCurrentForm( data, list, level, recurse, random, 0 );
+
+	/// <summary>How deep leveled lists may nest before the rest is dropped (the game has no guard: a list holding itself would
+	/// recurse until the stack runs out).</summary>
+	public const int MaxLeveledDepth = 32;
+
+	static (uint Form, int Count) CalculateCurrentForm( ItemData data, LeveledItemList list, int level, bool recurse, Random random, int depth )
 	{
+		if ( depth > MaxLeveledDepth ) return (0, 0);
 		if ( list.ChanceNone > 0 && random.Next() % 100 < list.ChanceNone ) return (0, 0);
 		int minLevel = level;
 		if ( (list.Flags & LeveledItemList.CalcAllBelow) != 0 )
@@ -450,7 +468,7 @@ public static class Equipment
 		int count = (ushort)entries[pick].Count;
 		if ( recurse && data.Leveled.TryGetValue( form, out var nested ) )
 		{
-			var (sub, subCount) = CalculateCurrentForm( data, nested, level, recurse, random );
+			var (sub, subCount) = CalculateCurrentForm( data, nested, level, recurse, random, depth + 1 );
 			form = sub;
 			count = (ushort)(subCount * count);
 		}
@@ -462,10 +480,10 @@ public static class Equipment
 	/// the list's highest entry level. "For each item" picks <paramref name="count"/> times, else one pick has its count
 	/// multiplied. A nested list is calculated with the original level (not the lowered one) and the picked count.
 	/// </summary>
-	static void CalculateCurrentFormList( ItemData data, LeveledItemList list, int level, int count, Container output, Random random )
+	static void CalculateCurrentFormList( ItemData data, LeveledItemList list, int level, int count, Container output, Random random, int depth = 0 )
 	{
 		count = (ushort)count;
-		if ( output is null || count <= 0 ) return;
+		if ( output is null || count <= 0 || depth > MaxLeveledDepth ) return;
 		int calcLevel = (ushort)level;
 		if ( (list.Flags & LeveledItemList.CalcAllBelow) != 0 )
 		{
@@ -480,7 +498,7 @@ public static class Equipment
 			{
 				var (form, c) = CalculateCurrentForm( data, list, calcLevel, false, random );
 				if ( form == 0 || c == 0 ) continue;
-				if ( data.Leveled.TryGetValue( form, out var nested ) ) CalculateCurrentFormList( data, nested, level, c, temp, random );
+				if ( data.Leveled.TryGetValue( form, out var nested ) ) CalculateCurrentFormList( data, nested, level, c, temp, random, depth + 1 );
 				else temp.AddObject( form, c );
 			}
 		}
@@ -489,7 +507,7 @@ public static class Equipment
 			var (form, c) = CalculateCurrentForm( data, list, calcLevel, false, random );
 			if ( form != 0 && c != 0 )
 			{
-				if ( data.Leveled.TryGetValue( form, out var nested ) ) CalculateCurrentFormList( data, nested, level, c, temp, random );
+				if ( data.Leveled.TryGetValue( form, out var nested ) ) CalculateCurrentFormList( data, nested, level, c, temp, random, depth + 1 );
 				else temp.AddObject( form, c );
 				temp.MultiplyContainerCounts( count );
 			}
@@ -525,9 +543,17 @@ public static class Equipment
 	{
 		var result = new List<(uint Item, int Count)>();
 		var changes = new List<(uint Item, int Count)>();
+		var changeIndex = new Dictionary<uint, int>();
 		var container = inventory.ToList();
+		var inContainer = new HashSet<uint>();
+		var resultIndex = new Dictionary<uint, int>(); // each object's first entry in the result
 		foreach ( var (item, count) in container )
-			if ( !data.Leveled.ContainsKey( item ) ) result.Add( (item, count) );
+		{
+			inContainer.Add( item );
+			if ( data.Leveled.ContainsKey( item ) ) continue;
+			resultIndex.TryAdd( item, result.Count );
+			result.Add( (item, count) );
+		}
 		short calcLevel = (short)level;
 		foreach ( var (item, count) in container )
 		{
@@ -537,14 +563,13 @@ public static class Equipment
 			foreach ( var (obj, c) in temp.List )
 			{
 				int n = c == 0 ? 1 : c;
-				int i = changes.FindIndex( e => e.Item == obj );
-				if ( i >= 0 ) changes[i] = (obj, changes[i].Count + n); else changes.Add( (obj, n) );
+				if ( changeIndex.TryGetValue( obj, out int i ) ) changes[i] = (obj, changes[i].Count + n);
+				else { changeIndex[obj] = changes.Count; changes.Add( (obj, n) ); }
 			}
 		}
 		foreach ( var (obj, n) in changes )
 		{
-			int i = result.FindIndex( e => e.Item == obj );
-			if ( i >= 0 && container.Any( e => e.Item == obj ) ) result[i] = (obj, result[i].Count + n);
+			if ( resultIndex.TryGetValue( obj, out int i ) && inContainer.Contains( obj ) ) result[i] = (obj, result[i].Count + n);
 			else result.Add( (obj, n) );
 		}
 		return result;
@@ -729,13 +754,13 @@ public static class Equipment
 		int luck = npc.Attributes[NpcStats.Luck], strength = npc.Attributes[NpcStats.Strength];
 		const float fatigue = 1.0f, condition = 1.0f;
 		float HostileCost( uint ench ) => ench != 0 && data.Enchantments.TryGetValue( ench, out var e ) && e.Hostile ? e.Cost : 0;
+		var arrow = BestAmmo( data, inv ); // the same for every weapon: worked out once
 
 		foreach ( var (item, _) in inv.Base )
 		{
 			if ( !data.Weapons.TryGetValue( item, out var w ) ) continue;
 			if ( w.Type == WeaponRecord.Staff && w.Enchantment != 0 && data.Enchantments.TryGetValue( w.Enchantment, out var se ) && !se.Hostile )
 				continue;
-			var arrow = BestAmmo( data, inv );
 			if ( w.Type == WeaponRecord.Bow && arrow is null ) continue;
 			float attack = w.Damage;
 			if ( arrow is not null && w.Type == WeaponRecord.Bow ) attack += arrow.Damage;
@@ -748,7 +773,7 @@ public static class Equipment
 		{
 			if ( !data.Weapons.TryGetValue( item, out var w ) || count == 0 ) continue;
 			if ( count < 0 ) continue;
-			if ( w.Type == WeaponRecord.Bow && BestAmmo( data, inv ) is null ) continue;
+			if ( w.Type == WeaponRecord.Bow && arrow is null ) continue;
 			if ( !(w.Health > 0) ) continue;
 			int skill = npc.Skills[WeaponFormulas.SkillFor( w )];
 			float desire = f.WeaponScore( w, condition, skill, luck, strength, fatigue, -1.0f, HostileCost( w.Enchantment ) );

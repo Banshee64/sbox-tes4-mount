@@ -61,9 +61,9 @@ static class ModelResources
 		foreach ( var package in PackageRecord.Read( mount.Master ).Values ) OblivionActors.Packages[package.FormId] = package;
 		var leveled = LeveledCreature.Read( mount.Master );
 		foreach ( var list in leveled.Values ) OblivionActors.Leveled[list.FormId] = list;
-		var characters = Characters.Read( mount.Master );
-		var items = OblivionActors.Items = Equipment.Read( mount.Master );
-		foreach ( var stats in NpcStatsReader.Read( mount.Master, OblivionTargets.PlayerLevel ).Values )
+		var items = OblivionActors.Items = Equipment.Read( mount.Master, settings );
+		var characters = Characters.Read( mount.Master, items );
+		foreach ( var stats in NpcStatsReader.Read( mount.Master, OblivionTargets.PlayerLevel, settings ).Values )
 		{
 			OblivionActors.Characters[stats.FormId] = ActorStats.From( stats );
 			// its default outfit, leveled lists expanded at min(player, NPC level) as the game does; the game rolls them per
