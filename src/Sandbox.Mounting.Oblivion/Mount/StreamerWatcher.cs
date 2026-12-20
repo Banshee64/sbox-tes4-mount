@@ -86,6 +86,8 @@ static class StreamerWatcher
 			}
 		}
 
+		AttachSkySettings( Game.ActiveScene );
+
 		// Diagnostics: whenever the active scene changes, say what it holds.
 		var active = Game.ActiveScene;
 		if ( active is not null && active.IsValid() && !ReferenceEquals( active, _lastActive ) )
@@ -97,6 +99,43 @@ static class StreamerWatcher
 	}
 
 	static Scene _lastActive;
+
+	/// <summary>
+	/// Gives the active scene (any map, not just Oblivion's) the sky setting's controller and the Oblivion menu on the
+	/// sandbox's settings bar, on a hidden, unsaved object.
+	/// </summary>
+	static void AttachSkySettings( Scene scene )
+	{
+		if ( scene is null || !scene.IsValid() || scene.IsEditor )
+			return;
+		if ( scene.Children.Any( c => c.Name == OblivionSkyController.ObjectName ) )
+			return;
+		var log = Sandbox.Internal.GlobalGameNamespace.Log;
+		using ( scene.Push() )
+		{
+			var go = new GameObject( true, OblivionSkyController.ObjectName );
+			go.Flags |= GameObjectFlags.Hidden | GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+			try { AddHidden<OblivionSkyController>( go ); }
+			catch ( Exception e ) { log.Warning( e, $"Oblivion: couldn't add the sky setting: {e.Message}" ); }
+
+			try
+			{
+				if ( MenuBarBridge.ListenerFor( scene ) is { } listener )
+				{
+					typeof( StreamerWatcher ).GetMethod( nameof( AddHidden ), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic )
+						.MakeGenericMethod( listener ).Invoke( null, [go] );
+					MenuBarBridge.RebuildSettingsBars( scene );
+					log.Info( $"Oblivion: added the Oblivion settings menu to scene '{scene.Name}'" );
+				}
+				else
+					log.Info( $"Oblivion: scene '{scene.Name}' has no settings bar (no {MenuBarBridge.InterfaceName}); the sky settings are the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle" );
+			}
+			catch ( Exception e )
+			{
+				log.Warning( e, $"Oblivion: couldn't add the settings menu ({(e.InnerException ?? e).Message}); use the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle" );
+			}
+		}
+	}
 
 	/// <summary>Oblivion creatures and characters spawned with no sequence playing loop their idle, as the game's actors do.</summary>
 	/// <summary>Whether a scene is an Oblivion world the terrain streamer runs (it builds the navmesh around loaded cells).</summary>

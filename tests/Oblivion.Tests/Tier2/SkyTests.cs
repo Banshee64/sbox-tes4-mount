@@ -85,6 +85,95 @@ public class SkyTests( ITestOutputHelper output )
 		var horizon = Lookup( faces, size, new Vector3( 1, 0, 0.02f ) );
 		output.WriteLine( $"horizon east {horizon * 255}" );
 
+		WritePanorama( faces, size, "oblivion-sky-noon-clear.png" );
+	}
+
+	[SkippableFact]
+	public void TheGlobalsGiveTheClock()
+	{
+		OblivionData.Require();
+		var globals = Globals.ReadAll( OblivionData.Master );
+		// Calendar::InitGlobals' forms: TimeScale 0x3A is 30, GameDaysPassed 0x39 starts at 1
+		Assert.Equal( "TimeScale", globals[Globals.TimeScaleFormId].EditorId );
+		Assert.Equal( 30f, Globals.TimeScale( globals ) );
+		Assert.Equal( 1f, globals[Globals.GameDaysPassedFormId].Value );
+		Assert.Equal( "GameHour", globals[Globals.GameHourFormId].EditorId );
+		Assert.Equal( Globals.DefaultTimeScale, Globals.TimeScale( new Dictionary<uint, GameGlobal>() ) );
+	}
+
+	[SkippableFact]
+	public void TheSkyFollowsTheHour()
+	{
+		OblivionData.Require();
+		var climate = Climate.ReadAll( OblivionData.Master )[0x15F];
+		var clear = Weather.ReadAll( OblivionData.Master )[0x38EEE];
+
+		// Midnight: night colours, stars out, no sun, its light swung back to the east (Sun::Update's night branch:
+		// x = ((0 + 24 − 21) / (24 − 16) × 2 − 1) × −400 = 100)
+		var midnight = SkyState.At( clear, climate, 0 );
+		Assert.Equal( (0f, 0f, 0f, 1f), SkyState.TimeWeights( climate, 0 ) );
+		Assert.Equal( 1f, midnight.StarsAlpha );
+		Assert.Null( midnight.SunDiscOffset );
+		Assert.Equal( 0f, midnight.SunAlpha );
+		Assert.True( Vector3.Distance( midnight.SunlightDirection, Vector3.Normalize( new Vector3( 100, 25, -100 ) ) ) < 1e-5f, $"{midnight.SunlightDirection}" );
+		Assert.Equal( (4096f, 130000f), (midnight.FogNear, midnight.FogFar) );
+		Assert.Equal( 2, midnight.Moons.Count );
+
+		// Noon: no stars, the sun at the weather's full glare
+		var noon = SkyState.At( clear, climate, 12 );
+		Assert.Equal( 0f, noon.StarsAlpha );
+		Assert.Equal( clear.SunGlare / 255f, noon.SunAlpha );
+
+		// 6:00, sunrise begin: the sun half faded in (fSunAlphaTransTime 2 h around it), the disc on the eastern horizon side
+		var dawn = SkyState.At( clear, climate, 6 );
+		Assert.Equal( noon.SunAlpha / 2, dawn.SunAlpha, 5 );
+		Assert.True( dawn.SunDiscOffset is { X: > 300 }, $"{dawn.SunDiscOffset}" );
+		// Stars: out from 5:30 to 7:45, in from 18:15 to 20:30
+		Assert.Equal( 0.5f, SkyState.At( clear, climate, 6.625f ).StarsAlpha, 4 );
+		Assert.Equal( 0.5f, SkyState.At( clear, climate, 19.375f ).StarsAlpha, 4 );
+		// The sun's path is continuous at the ends of the night
+		foreach ( var edge in new[] { 5f, 21f } )
+		{
+			var a = SkyState.At( clear, climate, edge - 1e-3f ).SunlightDirection;
+			var b = SkyState.At( clear, climate, edge + 1e-3f ).SunlightDirection;
+			Assert.True( Vector3.Distance( a, b ) < 1e-3f, $"jump at {edge}: {a} → {b}" );
+		}
+		// The stars turn once in 4 days
+		Assert.Equal( MathF.PI / 2, SkyState.At( clear, climate, 0, 1 ).StarsAngle, 4 );
+	}
+
+	[SkippableFact]
+	public void RendersTheMidnightSky()
+	{
+		OblivionData.Require();
+		var climate = Climate.ReadAll( OblivionData.Master )[0x15F];
+		var clear = Weather.ReadAll( OblivionData.Master )[0x38EEE];
+		var assets = new SkyAssets( OblivionData.Archives.Read );
+		Assert.Equal( 4, assets.Stars( climate.NightSkyModel ).Count );
+
+		var night = SkyState.At( clear, climate, 0 );
+		var noon = SkyState.At( clear, climate, 12 );
+		var input = assets.InputFor( clear, climate, night );
+		Assert.Equal( 2, input.Moons.Count );
+		Assert.All( input.Moons, m => Assert.NotNull( m.Texture ) ); // day 1: full
+		const int size = 128;
+		var nightFaces = SkyRenderer.Render( input, size );
+		var noonFaces = SkyRenderer.Render( assets.InputFor( clear, climate, noon ), size );
+		float Brightness( float[][] faces ) => faces[4].Average();
+		output.WriteLine( $"zenith face mean: night {Brightness( nightFaces ):0.000}, noon {Brightness( noonFaces ):0.000}" );
+		Assert.True( Brightness( nightFaces ) < Brightness( noonFaces ) / 2 );
+
+		// Masser sits where its state says, brighter than the night sky around it
+		var masser = night.Moons[0].Center;
+		var at = Lookup( nightFaces, size, masser );
+		var beside = Lookup( nightFaces, size, masser + night.Moons[0].Right * 3 );
+		output.WriteLine( $"Masser {at * 255} beside it {beside * 255}" );
+		Assert.True( at.Length() > beside.Length(), "the moon shows" );
+		WritePanorama( SkyRenderer.Render( input, 512 ), 512, "oblivion-sky-midnight-clear.png" );
+	}
+
+	void WritePanorama( float[][] faces, int size, string name )
+	{
 		// A panorama to look at: 1024×512, longitude across (east at the centre), latitude down
 		const int w = 1024, h = 512;
 		var rgb = new byte[w * h * 3];
@@ -97,7 +186,7 @@ public class SkyTests( ITestOutputHelper output )
 			int o = (y * w + x) * 3;
 			rgb[o] = (byte)c.X; rgb[o + 1] = (byte)c.Y; rgb[o + 2] = (byte)c.Z;
 		}
-		var path = Path.Combine( Environment.GetEnvironmentVariable( "SKY_PNG_DIR" ) ?? Path.GetTempPath(), "oblivion-sky-noon-clear.png" );
+		var path = Path.Combine( Environment.GetEnvironmentVariable( "SKY_PNG_DIR" ) ?? Path.GetTempPath(), name );
 		WritePng( path, w, h, rgb );
 		output.WriteLine( $"wrote {path}" );
 	}
