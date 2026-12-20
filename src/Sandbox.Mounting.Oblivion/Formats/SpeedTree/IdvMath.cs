@@ -1,4 +1,4 @@
-// Ported from SpeedTreeRT (IDV) as reconstructed in tes4decomp-public; see THIRD_PARTY.md
+// Ported from SpeedTreeRT (IDV) as reconstructed in tes4decomp-public
 using System;
 
 namespace Oblivion.Formats.SpeedTree;

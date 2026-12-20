@@ -1,4 +1,4 @@
-// Ported from SpeedTreeRT (IDV) as reconstructed in tes4decomp-public; see THIRD_PARTY.md
+// Ported from SpeedTreeRT (IDV) as reconstructed in tes4decomp-public
 namespace Oblivion.Formats.SpeedTree;
 
 /// <summary>The .spt block and field tokens (EFileToken in FileAccess.h). Each block starts at a round thousand.</summary>

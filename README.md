@@ -23,7 +23,7 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | Plugin reader (TES4 20-byte headers, groups, zlib records, `XXXX`) | ✅ |
 | NIF reader: 20.0.0.4/5 and 10.x files, nodes, geometry, skinning, properties, extra data, controllers and animation (`.kf`), particles, Havok collision | ✅ 1,763 of Tamriel's 1,765 placed models (two are NetImmerse 10.0.1.0) |
 | DDS: DXT1/3/5, RGB 24/32, luminance 8/16, mip chains | ✅ |
-| SpeedTree `.spt` trees, grown as the game grows them (see [Third-party code](#third-party-code)) | ✅ |
+| SpeedTree `.spt` trees, grown as the game grows them | ✅ |
 | FaceGen: `.egm`/`.egt`/`.tri` face shapes and textures from each NPC's face coordinates | ✅ |
 | Sounds: SOUN records, WAV/PCM, random files from sound folders | ✅ |
 
@@ -110,11 +110,6 @@ Close s&box before deploying shaders; a DLL-only change just needs s&box restart
 - [SurDno/tes4decomp-public](https://github.com/SurDno/tes4decomp-public): the Oblivion decompilation this mount's game behaviour, and its SpeedTree port, are built from.
 - [Facepunch/sbox-mounts](https://github.com/Facepunch/sbox-mounts): Facepunch's official s&box mounts, the reference for how a mount registers resources and builds scenes.
 - [smilefordiscord/sbox-blam-mount](https://github.com/smilefordiscord/sbox-blam-mount): the Halo mount, whose model, animation and spawn-menu approach this mount follows.
-
-## Third-party code
-
-`src/Sandbox.Mounting.Oblivion/Formats/SpeedTree/` is a port of IDV's SpeedTreeRT, the tree middleware Oblivion uses, translated
-from the decompilation's reconstruction of it. See `THIRD_PARTY.md` in that folder for what is ported and where it comes from.
 
 ## Tools
 
