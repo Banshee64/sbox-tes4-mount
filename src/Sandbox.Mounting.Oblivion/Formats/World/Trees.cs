@@ -22,8 +22,12 @@ public sealed record TreeRecord(
 	float RockSpeed,
 	float RustleSpeed,
 	float BillboardWidth,
-	float BillboardHeight )
+	float BillboardHeight,
+	string Icon = null )
 {
+	/// <summary>The leaf texture (its ICON, under Textures\Trees\Leaves: BSTreeModel's spLeafFrondTexture), or null.</summary>
+	public string LeafTexture => string.IsNullOrWhiteSpace( Icon ) ? null : ("textures\\trees\\leaves\\" + Icon.TrimStart( '\\', '/' ).Replace( '/', '\\' )).ToLowerInvariant();
+
 	/// <summary>The .spt path in the archives: MODL is relative to trees\ (e.g. "\Dbush16.spt").</summary>
 	public string SpeedTreePath => "trees\\" + Model.TrimStart( '\\', '/' ).Replace( '/', '\\' ).ToLowerInvariant();
 
@@ -62,7 +66,7 @@ public sealed record TreeRecord(
 
 public static class Trees
 {
-	static readonly uint TREE = FourCC.Of( "TREE" ), MODL = FourCC.Of( "MODL" ), SNAM = FourCC.Of( "SNAM" ), CNAM = FourCC.Of( "CNAM" ), BNAM = FourCC.Of( "BNAM" );
+	static readonly uint TREE = FourCC.Of( "TREE" ), MODL = FourCC.Of( "MODL" ), SNAM = FourCC.Of( "SNAM" ), CNAM = FourCC.Of( "CNAM" ), BNAM = FourCC.Of( "BNAM" ), ICON = FourCC.Of( "ICON" );
 
 	public static Dictionary<uint, TreeRecord> Read( PluginFile plugin )
 	{
@@ -91,7 +95,7 @@ public static class Trees
 				hasC ? c.Value.AsSingle( 0 ) : 0, hasC ? c.Value.AsSingle( 4 ) : 0, hasC ? c.Value.AsSingle( 8 ) : 0,
 				hasC ? c.Value.AsSingle( 12 ) : 0, hasC ? c.Value.AsSingle( 16 ) : 0, hasC ? c.Value.AsInt32( 20 ) : 0,
 				hasC ? c.Value.AsSingle( 24 ) : 0, hasC ? c.Value.AsSingle( 28 ) : 0,
-				hasB ? b.Value.AsSingle( 0 ) : 0, hasB ? b.Value.AsSingle( 4 ) : 0 );
+				hasB ? b.Value.AsSingle( 0 ) : 0, hasB ? b.Value.AsSingle( 4 ) : 0, record.Find( ICON )?.AsString() );
 		}
 		return result;
 	}

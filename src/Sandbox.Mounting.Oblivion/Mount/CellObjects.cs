@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.InteropServices;
 using Oblivion.Formats.Nif;
+using Oblivion.Formats.SpeedTree;
 using Oblivion.Formats.World;
 using Sandbox;
 
@@ -23,6 +24,17 @@ struct ObjectVertex
 	[VertexLayout.Color] public Color32 Color;
 }
 
+/// <summary>A SpeedTree leaf card vertex, as Assets/shaders/oblivion/tree_leaves.shader reads it.</summary>
+[StructLayout( LayoutKind.Sequential )]
+struct TreeLeafVertex
+{
+	[VertexLayout.Position] public Vector3 Position;
+	[VertexLayout.Normal] public Vector3 Normal;
+	[VertexLayout.TexCoord( 0 )] public Vector2 TexCoord;
+	[VertexLayout.TexCoord( 1 )] public Vector2 Corner;
+	[VertexLayout.Color] public Color32 Color;
+}
+
 /// <summary>A model decoded off the main thread: its parts in s&amp;box units and its collision, ready to become a Model.</summary>
 sealed class PreparedModel
 {
@@ -37,11 +49,22 @@ sealed class PreparedModel
 		public float AlphaReference, Alpha;
 	}
 
+	/// <summary>A tree's leaf cards: one mesh for the tree's leaf texture.</summary>
+	public sealed class LeafPart
+	{
+		public TreeLeafVertex[] Vertices;
+		public int[] Indices;
+		public BBox Bounds;
+		public string Texture;
+	}
+
 	public string Path;
 	public List<Part> Parts = new();
+	public List<LeafPart> Leaves = new();
 	public NifCollision Collision;
 	public bool HasCollision => Collision is { IsEmpty: false };
-	public bool IsEmpty => Parts.Count == 0 && !HasCollision;
+	public bool IsEmpty => Parts.Count == 0 && Leaves.Count == 0 && !HasCollision;
+	public bool IsDrawn => Parts.Count > 0 || Leaves.Count > 0;
 }
 
 /// <summary>The references of one cell to place, each with its prepared model.</summary>
@@ -64,6 +87,7 @@ static class CellObjects
 	static readonly Dictionary<string, Model> _models = new( StringComparer.Ordinal );
 	static readonly Dictionary<string, Material> _materials = new( StringComparer.Ordinal );
 	static BaseObjects _baseObjects;
+	static Dictionary<uint, TreeRecord> _trees;
 	static readonly Dictionary<uint, PersistentReferences> _persistent = new();
 	static readonly object _indexLock = new();
 
@@ -78,6 +102,7 @@ static class CellObjects
 		lock ( _indexLock )
 		{
 			_baseObjects = null;
+			_trees = null;
 			_persistent.Clear();
 		}
 	}
@@ -87,6 +112,7 @@ static class CellObjects
 		lock ( _indexLock )
 		{
 			_baseObjects ??= BaseObjects.Read( mount.Master );
+			_trees ??= Trees.Read( mount.Master );
 			if ( !_persistent.TryGetValue( cells.World.FormId, out var persistent ) )
 				_persistent[cells.World.FormId] = persistent = PersistentReferences.Read( mount.Master, cells );
 			return (_baseObjects, persistent);
@@ -105,11 +131,19 @@ static class CellObjects
 		var result = new PreparedObjects();
 		foreach ( var reference in references )
 		{
-			if ( !bases.TryGet( reference.BaseFormId, out var baseObject ) || baseObject.Kind == BaseKind.Tree || baseObject.IsMarker )
-				continue; // trees are SpeedTree (.spt), not NIF; markers are editor-only
+			if ( !bases.TryGet( reference.BaseFormId, out var baseObject ) || baseObject.IsMarker )
+				continue; // markers are editor-only
 			if ( !persistent.StartsEnabled( reference ) )
 				continue;
-			var model = GetPrepared( mount, baseObject.Model );
+			PreparedModel model;
+			if ( baseObject.Kind == BaseKind.Tree )
+			{
+				TreeRecord tree;
+				lock ( _indexLock ) _trees.TryGetValue( reference.BaseFormId, out tree );
+				model = tree is null ? null : GetPreparedTree( mount, tree, tree.SeedFor( reference.SeedIndex, reference.FormId ) );
+			}
+			else
+				model = GetPrepared( mount, baseObject.Model );
 			if ( model is null || model.IsEmpty )
 				continue;
 			result.Items.Add( (reference, baseObject, model) );
@@ -153,6 +187,108 @@ static class CellObjects
 	{
 		var path = "meshes\\" + model.ToLowerInvariant();
 		return _prepared.GetOrAdd( path, p => new Lazy<PreparedModel>( () => PrepareModel( mount, p ) ) ).Value;
+	}
+
+	/// <summary>A tree grown from its SpeedTree file with one seed (SpeedTreeRT as the game drives it), decoded once per tree and seed.</summary>
+	static PreparedModel GetPreparedTree( OblivionMount mount, TreeRecord tree, uint seed )
+	{
+		var key = $"{tree.SpeedTreePath}#{seed}";
+		return _prepared.GetOrAdd( key, k => new Lazy<PreparedModel>( () => PrepareTree( mount, tree, seed, k ) ) ).Value;
+	}
+
+	static PreparedModel PrepareTree( OblivionMount mount, TreeRecord tree, uint seed, string key )
+	{
+		try
+		{
+			if ( !mount.Archives.TryGet( tree.SpeedTreePath, out _ ) )
+				return null;
+			var file = SpeedTreeFile.Load( mount.Archives.Read( tree.SpeedTreePath ) );
+			var geometry = file.Compute( SpeedTreeSettings.ForTree( seed, tree.BranchDimming, tree.LeafDimming, tree.MinimumLeafAngle, tree.MaximumLeafAngle ) );
+			var prepared = new PreparedModel { Path = key };
+
+			// Branches: LOD 0 of the shared vertex table; the bark times the branch dimming (the game's STB shaders multiply
+			// the texture by it), lit through the bark's normal map
+			var branches = geometry.Branches;
+			if ( branches is { VertexCount: > 0 } && branches.Lods.Count > 0 && branches.Lods[0].Triangles.Length > 0 )
+			{
+				int count = branches.VertexCount;
+				var vertices = new ObjectVertex[count];
+				for ( int i = 0; i < count; i++ )
+				{
+					var n = branches.Normals[i];
+					var t = i < branches.Tangents?.Length ? branches.Tangents[i] : NVector3.UnitX;
+					var b = i < branches.Binormals?.Length ? branches.Binormals[i] : NVector3.UnitY;
+					float w = NVector3.Dot( NVector3.Cross( n, t ), b ) < 0 ? -1 : 1;
+					if ( !float.IsFinite( w ) ) w = 1;
+					byte dim = (byte)(branches.Colors[i] & 0xff);
+					vertices[i] = new ObjectVertex
+					{
+						Position = OblivionUnits.ToSbox( branches.Positions[i] ),
+						Normal = new Vector3( n.X, n.Y, n.Z ),
+						Tangent = new Vector4( t.X, t.Y, t.Z, w ),
+						TexCoord = new Vector2( branches.TexCoords[i].X, branches.TexCoords[i].Y ),
+						Color = new Color32( dim, dim, dim, 255 ),
+					};
+				}
+				var indices = branches.Lods[0].Triangles;
+				string bark = geometry.Textures.Branch is { Length: > 0 } name
+					? "textures\\trees\\branches\\" + System.IO.Path.ChangeExtension( name, ".dds" ).ToLowerInvariant()
+					: null;
+				string barkNormal = bark is null ? null : bark[..^4] + "_n.dds";
+				prepared.Parts.Add( new PreparedModel.Part
+				{
+					Vertices = vertices,
+					Indices = indices,
+					Bounds = BBox.FromPoints( indices.Select( i => vertices[i].Position ) ),
+					Texture = bark is not null && mount.Archives.TryGet( bark, out _ ) ? bark : null,
+					NormalMap = barkNormal is not null && mount.Archives.TryGet( barkNormal, out _ ) ? barkNormal : null,
+					VertexColors = true,
+					Alpha = 1,
+				} );
+			}
+
+			// Leaves: LOD 0's cards as the game uploads them (BSTreeModel::CreateLeafGeometry), each vertex given its corner
+			// from the billboard table so the shader only has to turn it to the camera
+			var leaves = geometry.Leaves;
+			if ( leaves is { Lods.Count: > 0 } && leaves.Lods[0].Count > 0 && tree.LeafTexture is { } leafTexture && mount.Archives.TryGet( leafTexture, out _ ) )
+			{
+				var cards = leaves.BuildCards( 0 );
+				var vertices = new TreeLeafVertex[cards.Positions.Length];
+				float reach = 0;
+				for ( int i = 0; i < vertices.Length; i++ )
+				{
+					var info = cards.WindInfo[i];
+					int corner = (int)MathF.Floor( info.Z );
+					float dim = info.Z - corner;
+					int at = corner * 4;
+					var offset = new Vector2( leaves.BillboardTable[at + 1], leaves.BillboardTable[at + 2] ) * info.W * OblivionUnits.Scale;
+					reach = MathF.Max( reach, offset.Length );
+					var n = cards.Normals[i];
+					vertices[i] = new TreeLeafVertex
+					{
+						Position = OblivionUnits.ToSbox( cards.Positions[i] ),
+						Normal = new Vector3( n.X, n.Y, n.Z ),
+						TexCoord = new Vector2( cards.TexCoords[i].X, cards.TexCoords[i].Y ),
+						Corner = offset,
+						Color = new Color32( Byte( dim ), Byte( dim ), Byte( dim ), 255 ),
+					};
+				}
+				var bounds = BBox.FromPoints( vertices.Select( v => v.Position ) );
+				prepared.Leaves.Add( new PreparedModel.LeafPart
+				{
+					Vertices = vertices,
+					Indices = cards.Indices.Select( i => (int)i ).ToArray(),
+					Bounds = new BBox( bounds.Mins - reach, bounds.Maxs + reach ),
+					Texture = leafTexture,
+				} );
+			}
+			return prepared;
+		}
+		catch ( Exception e )
+		{
+			Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: tree {tree.EditorId} ({key}): {e.Message}" );
+			return null;
+		}
 	}
 
 	static PreparedModel PrepareModel( OblivionMount mount, string path )
@@ -273,7 +409,7 @@ static class CellObjects
 		var q = new NifModel.Transform( NVector3.Zero, PlacedReference.Orientation( reference.Angles ), 1 ).Rotation;
 		go.WorldTransform = new Transform( OblivionUnits.ToSbox( reference.Position ), new Rotation( q.X, q.Y, q.Z, q.W ), reference.Scale );
 
-		if ( prepared.Parts.Count > 0 )
+		if ( prepared.IsDrawn )
 			go.AddComponent<ModelRenderer>().Model = model;
 		if ( prepared.HasCollision )
 		{
@@ -316,6 +452,14 @@ static class CellObjects
 			mesh.Bounds = part.Bounds;
 			builder.AddMesh( mesh );
 		}
+		foreach ( var leaves in prepared.Leaves )
+		{
+			var mesh = new Mesh( GetLeafMaterial( mount, leaves.Texture ) );
+			mesh.CreateVertexBuffer( leaves.Vertices.Length, leaves.Vertices );
+			mesh.CreateIndexBuffer( leaves.Indices.Length, leaves.Indices );
+			mesh.Bounds = leaves.Bounds;
+			builder.AddMesh( mesh );
+		}
 
 		if ( prepared.Collision is { } collision )
 		{
@@ -335,6 +479,20 @@ static class CellObjects
 		var model = builder.Create();
 		_models[prepared.Path] = model;
 		return model;
+	}
+
+	static Material GetLeafMaterial( OblivionMount mount, string texture )
+	{
+		var key = "leaves|" + texture;
+		if ( _materials.TryGetValue( key, out var existing ) )
+			return existing;
+		var material = Material.Create( $"oblivion/tree_leaves/{_materials.Count}_{System.IO.Path.GetFileNameWithoutExtension( texture )}", "shaders/oblivion/tree_leaves.shader" );
+		material.Set( "Color", mount.GetTexture( texture ) ?? Texture.White );
+		material.Set( "AlphaTestReference", 0.5f );
+		material.SetFeature( "F_ALPHA_TEST", 1 );
+		material.SetFeature( "F_RENDER_BACKFACES", 1 );
+		_materials[key] = material;
+		return material;
 	}
 
 	static Material GetMaterial( OblivionMount mount, PreparedModel.Part part )
