@@ -117,6 +117,14 @@ public sealed class OblivionNifAnimator : Component, Sandbox.Internal.IUpdateSub
 	/// <summary>Particle systems further than this from the camera (game units) are neither simulated nor drawn.</summary>
 	const float ParticleDistance = 8192;
 
+	/// <summary>
+	/// Beyond this from the camera (game units, three cells) the scene is evaluated <see cref="FarStepsPerSecond"/> times a
+	/// second rather than every frame: at that distance the steps don't show, and a loaded grid holds many animated objects.
+	/// </summary>
+	const float FarDistance = 12288;
+	const float FarStepsPerSecond = 10;
+	float _lastStep = float.NegativeInfinity;
+
 	sealed class Pivot
 	{
 		public int Node;
@@ -244,6 +252,11 @@ public sealed class OblivionNifAnimator : Component, Sandbox.Internal.IUpdateSub
 			camera = new NifScene.Camera( N( position ), N( forward ), N( up ), N( right ) );
 			distance = (cam.WorldPosition - world.Position).Length / OblivionUnits.Scale;
 		}
+
+		// far off (or no camera to judge by): a few steps a second; particles are off out there anyway
+		if ( (camera is null || distance > FarDistance) && now - _lastStep < 1 / FarStepsPerSecond && now >= _lastStep )
+			return;
+		_lastStep = now;
 
 		_animation.Scene.Evaluate( now, since, camera, _worlds, _visible );
 		foreach ( var pivot in _pivots )
