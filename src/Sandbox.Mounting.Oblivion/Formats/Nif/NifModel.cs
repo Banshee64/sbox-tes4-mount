@@ -34,6 +34,9 @@ public sealed class NifMeshPart
 	/// <summary>Depth is written (NiZBufferProperty's write bit; Gamebryo's default when there is none).</summary>
 	public bool DepthWrite = true;
 
+	/// <summary>Its NiMaterialProperty's name ("skin" marks a body shape the race's skin texture replaces).</summary>
+	public string MaterialName;
+
 	/// <summary>The names of the nodes above this part, root first (for attaching a rigid part to a skeleton's bone).</summary>
 	public string[] Ancestors = [];
 
@@ -249,6 +252,7 @@ public sealed class NifModel
 
 		if ( properties.GetValueOrDefault( "NiMaterialProperty" ) is NifMaterial material )
 		{
+			part.MaterialName = material.Name;
 			part.Diffuse = material.Diffuse;
 			part.Emissive = material.Emissive;
 			part.Alpha = material.Alpha;

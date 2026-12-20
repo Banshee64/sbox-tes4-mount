@@ -46,8 +46,14 @@ static class ActorModels
 	public const float FrameRate = 30;
 	const string AccumRoot = "Bip01";
 
-	/// <summary>A part to attach: its NIF, and optionally a texture to use instead of its own (race skin, for instance).</summary>
-	public readonly record struct PartSource( string Path, string Texture = null );
+	/// <summary>
+	/// A part to attach: its NIF; optionally a texture rule (the texture for a shape, or null to keep its own: race skin,
+	/// hair and eye textures); and optionally the bone a rigid part goes under, with a rotation (face parts: Bip01 Head, Y −90°).
+	/// </summary>
+	public readonly record struct PartSource( string Path, Func<NifMeshPart, string> Texture = null, string AttachBone = null, float[] AttachRotation = null );
+
+	/// <summary>Baked animations by skeleton and file: characters share theirs.</summary>
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<PreparedActor.Animation>> _animations = new();
 
 	public static PreparedActor Prepare( OblivionMount mount, string name, string skeletonPath, IEnumerable<PartSource> parts, IEnumerable<(string Name, string Path)> animations )
 	{
@@ -83,8 +89,12 @@ static class ActorModels
 			catch ( Exception e ) { Log( $"{name}: part {source.Path}: {e.Message}" ); continue; }
 			var model = NifModel.Build( partNif, skeleton );
 			Dictionary<string, NifTransform> ownNodes = null;
-			// a rigid part's root goes under the bone its "Prn" names (BipedAnim::AttachToParent)
-			var parentBone = partNif.ParentBone is { } prn && boneIndex.ContainsKey( prn ) ? prn : null;
+			// a rigid part's root goes under the bone given, or the one its "Prn" names (BipedAnim::AttachToParent)
+			var parentBone = source.AttachBone is { } given && boneIndex.ContainsKey( given ) ? given
+				: partNif.ParentBone is { } prn && boneIndex.ContainsKey( prn ) ? prn : null;
+			var attach = parentBone is not null && source.AttachRotation is { } rotation
+				? skeleton[parentBone] * new NifTransform( System.Numerics.Vector3.Zero, rotation, 1 )
+				: parentBone is not null ? skeleton[parentBone] : (NifTransform?)null;
 			foreach ( var part in model.Parts )
 			{
 				byte[] map;
@@ -96,7 +106,7 @@ static class ActorModels
 					ownNodes ??= NifModel.NamedNodeWorlds( partNif );
 					var bone = parentBone ?? part.Ancestors.Reverse().FirstOrDefault( a => boneIndex.ContainsKey( a ) );
 					int index = bone is null ? 0 : boneIndex[bone];
-					NifTransform? moveBy = parentBone is not null ? skeleton[parentBone]
+					NifTransform? moveBy = attach is { } a ? a
 						: bone is not null && ownNodes.TryGetValue( bone, out var own ) ? skeleton[bone] * own.Inverse() : null;
 					if ( moveBy is { } move )
 					{
@@ -110,7 +120,7 @@ static class ActorModels
 					part.Influences = Enumerable.Repeat( new (byte, float)[] { (0, 1f) }, part.Positions.Length ).ToArray();
 					map = [(byte)index];
 				}
-				if ( source.Texture is { } texture ) part.Texture = texture;
+				if ( source.Texture?.Invoke( part ) is { } texture ) part.Texture = texture;
 				var prepared = CellObjects.PreparePart( mount, part );
 				var vertices = new SkinnedVertex[prepared.Vertices.Length];
 				var indices = new byte[4];
@@ -154,9 +164,20 @@ static class ActorModels
 		var nodes = new Dictionary<string, NifNode>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var node in skeletonNif.Blocks.OfType<NifNode>() )
 			if ( node.Name is { Length: > 0 } ) nodes.TryAdd( node.Name, node );
+		var bones = string.Join( "|", actor.Bones.Select( b => b.Name ) ).GetHashCode();
 		foreach ( var (animationName, path) in animations )
 		{
 			if ( !mount.Archives.TryGet( path, out _ ) ) continue;
+			var key = $"{skeletonPath}|{bones}|{path}|{animationName}";
+			var baked = _animations.GetOrAdd( key, _ => new Lazy<PreparedActor.Animation>( () => Bake( mount, actor, nodes, animationName, path, name ) ) ).Value;
+			if ( baked is not null ) actor.Animations.Add( baked );
+		}
+		return actor;
+	}
+
+	static PreparedActor.Animation Bake( OblivionMount mount, PreparedActor actor, Dictionary<string, NifNode> nodes, string animationName, string path, string name )
+	{
+		{
 			try
 			{
 				var animation = NifAnimation.Read( NifFile.Read( mount.Archives.Read( path ) ) );
@@ -186,11 +207,10 @@ static class ActorModels
 						frame[b] = new Transform( OblivionUnits.ToSbox( t ), new Rotation( q.X, q.Y, q.Z, q.W ), s );
 					}
 				}
-				actor.Animations.Add( new PreparedActor.Animation( animationName, FrameRate, animation.CycleType == 0, baked ) );
+				return new PreparedActor.Animation( animationName, FrameRate, animation.CycleType == 0, baked );
 			}
-			catch ( Exception e ) { Log( $"{name}: animation {path}: {e.Message}" ); }
+			catch ( Exception e ) { Log( $"{name}: animation {path}: {e.Message}" ); return null; }
 		}
-		return actor;
 	}
 
 	/// <summary>Builds a prepared actor as a model (main thread).</summary>

@@ -46,6 +46,15 @@ static class ModelResources
 			context.Add( ResourceType.Model, "trees/" + tree.EditorId.ToLowerInvariant(), new TreeModelLoader( tree ) );
 			count++;
 		}
+		var characters = Characters.Read( mount.Master );
+		foreach ( var npc in characters.Npcs.Values )
+		{
+			if ( string.IsNullOrEmpty( npc.EditorId ) || !characters.Races.ContainsKey( npc.Race ) || !mount.Archives.TryGet( npc.Skeleton, out _ ) )
+				continue;
+			context.Add( ResourceType.Model, "npcs/" + npc.EditorId.ToLowerInvariant(), new NpcModelLoader( npc, characters ) );
+			count++;
+		}
+
 		foreach ( var creature in Creatures.Read( mount.Master ).Values )
 		{
 			if ( string.IsNullOrEmpty( creature.EditorId ) || creature.Parts.Length == 0 || !mount.Archives.TryGet( creature.Skeleton, out _ ) )
@@ -152,4 +161,102 @@ sealed class CreatureModelLoader( CreatureRecord creature ) : ActorModelLoader
 	protected override PreparedActor Prepare( OblivionMount mount ) => ActorModels.Prepare( mount, creature.EditorId, creature.Skeleton,
 		creature.Parts.Select( p => new ActorModels.PartSource( p ) ),
 		ModelResources.Animations( mount, creature.Folder, creature.SpecialAnimations ) );
+}
+
+/// <summary>
+/// A character as BipedAnim and FaceGen assemble one, without FaceGen morphs: the race's body parts (skin shapes given the
+/// race's body textures), each worn ARMO/CLOT in the NPC's inventory replacing the parts in the slots it fills, the race's
+/// head (its generic face) with ears, mouth, teeth, tongue and eyes, and the NPC's hair; a worn head item hides the face,
+/// a hair-slot item the hair and ears.
+/// </summary>
+sealed class NpcModelLoader( NpcRecord npc, CharacterData data ) : ActorModelLoader
+{
+	/// <summary>The animations a standing character needs: idles and moving, not the ~200 attack, cast and block sets.</summary>
+	static readonly string[] Animations =
+	[
+		"idle", "forward", "fastforward", "backward", "fastbackward", "left", "right", "fastleft", "fastright", "turnleft", "turnright",
+		"handtohandidle", "onehandidle", "twohandidle", "bowidle", "staffidle", "torchidle", "sneakidle", "sneakforward", "swimidle", "swimforward",
+	];
+
+	/// <summary>Face parts sit in head space turned −90° about Y (BSFaceGenNiNodeBiped under Bip01 Head).</summary>
+	static readonly float[] FaceRotation = [0, 0, 1, 0, 1, 0, -1, 0, 0];
+
+	protected override PreparedActor Prepare( OblivionMount mount )
+	{
+		var race = data.Races[npc.Race];
+		int sex = npc.Female ? 1 : 0;
+		var slots = new ActorModels.PartSource?[16];
+		var skin = race.BodyTextures[sex];
+		string SkinTexture( global::Oblivion.Formats.Nif.NifMeshPart part )
+		{
+			if ( !string.Equals( part.MaterialName, "skin", StringComparison.OrdinalIgnoreCase ) || part.Name is null ) return null;
+			var name = part.Name;
+			int body = name.StartsWith( "UpperBody", StringComparison.OrdinalIgnoreCase ) || name.StartsWith( "Arms", StringComparison.OrdinalIgnoreCase ) ? 0
+				: name.StartsWith( "LowerBody", StringComparison.OrdinalIgnoreCase ) ? 1
+				: name.StartsWith( "Hand", StringComparison.OrdinalIgnoreCase ) ? 2
+				: name.StartsWith( "Foot", StringComparison.OrdinalIgnoreCase ) ? 3
+				: name.StartsWith( "Tail", StringComparison.OrdinalIgnoreCase ) ? 4 : -1;
+			return body >= 0 && skin[body] is { } texture && mount.Archives.TryGet( texture, out _ ) ? texture : null;
+		}
+
+		// the naked body (BipedAnim::InitNaked): fixed meshes per sex, the race's tail
+		for ( int i = 0; i < 4; i++ )
+		{
+			var path = $"meshes\\characters\\_male\\{(npc.Female ? Characters.FemaleBody : Characters.MaleBody)[i]}.nif";
+			if ( !mount.Archives.TryGet( path, out _ ) ) path = $"meshes\\characters\\_male\\{Characters.MaleBody[i]}.nif";
+			slots[Characters.UpperBody + i] = new ActorModels.PartSource( path, SkinTexture );
+		}
+		if ( (race.Tails[sex] ?? race.Tails[1 - sex]) is { } tail )
+			slots[Characters.Tail] = new ActorModels.PartSource( tail, SkinTexture );
+
+		// worn equipment (BipedAnim::SetBipedPart): the first item for a slot wins and empties every slot it fills
+		int worn = 0;
+		foreach ( var (item, _) in npc.Items )
+		{
+			if ( !data.Wearables.TryGetValue( item, out var wearable ) || (wearable.Slots & worn) != 0 || wearable.Slots == 0 ) continue;
+			var model = wearable.ModelFor( npc.Female );
+			if ( !mount.Archives.TryGet( model, out _ ) ) continue;
+			int first = -1;
+			for ( int slot = 0; slot < 16; slot++ )
+			{
+				if ( (wearable.Slots & (1 << slot)) == 0 ) continue;
+				slots[slot] = null;
+				if ( first < 0 ) first = slot;
+			}
+			slots[first] = new ActorModels.PartSource( model, SkinTexture, null, null );
+			worn |= wearable.Slots;
+		}
+		var parts = slots.Where( s => s is not null ).Select( s => s.Value ).ToList();
+
+		// the head (BSFaceGenManager::CreateFaceGenHead) unless a head item covers it
+		bool headCovered = (worn & (1 << Characters.Head)) != 0;
+		bool hairCovered = headCovered || (worn & (1 << Characters.Hair)) != 0;
+		var eyes = data.Eyes.GetValueOrDefault( npc.Eyes ) ?? (race.Eyes.Length > 0 ? data.Eyes.GetValueOrDefault( race.Eyes[0] ) : null ) ?? Characters.DefaultEyes;
+		if ( !headCovered )
+		{
+			for ( int index = 0; index < 9; index++ )
+			{
+				if ( index == 1 && npc.Female || index == 2 && !npc.Female ) continue; // the other sex's ears
+				if ( (index is 1 or 2) && hairCovered ) continue;
+				var model = race.HeadModels[index] ?? (index is 1 or 2 ? race.HeadModels[3 - index] : null);
+				var texture = index >= 7 ? eyes : race.HeadTextures[index] ?? (index is 1 or 2 ? race.HeadTextures[3 - index] : null);
+				if ( model is null || texture is null ) continue; // no ICON: not drawn
+				var chosen = texture;
+				parts.Add( new ActorModels.PartSource( model, shape => mount.Archives.TryGet( chosen, out _ ) ? chosen : null, "Bip01 Head", FaceRotation ) );
+			}
+		}
+		if ( !hairCovered )
+		{
+			var hairId = npc.Hair != 0 ? npc.Hair : race.Hairs.FirstOrDefault();
+			if ( data.Hairs.TryGetValue( hairId, out var hair ) && hair.Model is not null )
+			{
+				var texture = hair.Texture;
+				parts.Add( new ActorModels.PartSource( hair.Model, shape => texture is not null && mount.Archives.TryGet( texture, out _ ) ? texture : null, "Bip01 Head", FaceRotation ) );
+			}
+		}
+
+		var animations = ModelResources.Animations( mount, Characters.AnimationFolder, npc.SpecialAnimations )
+			.Where( a => Animations.Contains( a.Name ) ).ToList();
+		return ActorModels.Prepare( mount, npc.EditorId, npc.Skeleton, parts, animations );
+	}
 }
