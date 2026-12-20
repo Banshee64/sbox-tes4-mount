@@ -145,6 +145,8 @@ public sealed class OblivionNifAnimator : Component, Sandbox.Internal.IUpdateSub
 
 	static readonly Dictionary<string, Stack<(Model Model, Mesh Mesh)>> _pool = new( StringComparer.Ordinal );
 
+	static int _built;
+
 	internal static void Release() => _pool.Clear();
 
 	internal void Setup( OblivionMount mount, PreparedModel prepared, Func<string, List<PreparedModel.Part>, Model> modelFor, Func<PreparedModel.Part, Material> particleMaterial, int seed )
@@ -189,7 +191,7 @@ public sealed class OblivionNifAnimator : Component, Sandbox.Internal.IUpdateSub
 				scene.Evaluate( 0, 0, null, _worlds, _visible );
 				float reach = simulation.Reach( _worlds ) * OblivionUnits.Scale;
 				mesh.Bounds = new BBox( new Vector3( -reach ), new Vector3( reach ) );
-				built = (Model.Builder.WithName( $"oblivion/{key.Replace( '\\', '/' )}.vmdl" ).AddMesh( mesh ).Create(), mesh);
+				built = (Model.Builder.WithName( $"oblivion/{key.Replace( '\\', '/' ).Replace( '#', '_' )}_{_built++}.vmdl" ).AddMesh( mesh ).Create(), mesh);
 			}
 			var go = new GameObject( GameObject, true, system.Name ?? "particles" );
 			go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
