@@ -387,7 +387,7 @@ public sealed class OblivionMount : BaseGameMount
 	/// game's wave clock runs on game time (ShaderTimer / 25 × wave frequency), which passes at the TimeScale global (30
 	/// in Oblivion.esm). At most 30 times a second, each type uploads its last finished step and starts the next on a worker.
 	/// </summary>
-	internal void UpdateWaves( double realSeconds, IReadOnlyCollection<uint> liveTypes )
+	internal void UpdateWaves( double realSeconds, IReadOnlySet<uint> liveTypes )
 	{
 		if ( realSeconds - _wavesAt < 1.0 / 30 ) return;
 		_wavesAt = realSeconds;
