@@ -62,6 +62,8 @@ static class ModelResources
 		var leveled = LeveledCreature.Read( mount.Master );
 		foreach ( var list in leveled.Values ) OblivionActors.Leveled[list.FormId] = list;
 		var characters = Characters.Read( mount.Master );
+		foreach ( var stats in NpcStatsReader.Read( mount.Master, OblivionTargets.PlayerLevel ).Values )
+			OblivionActors.Characters[stats.FormId] = ActorStats.From( stats );
 		foreach ( var npc in characters.Npcs.Values )
 			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
 				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null, npc.FormId) );
