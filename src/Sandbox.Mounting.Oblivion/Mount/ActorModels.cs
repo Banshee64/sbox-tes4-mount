@@ -170,7 +170,7 @@ static class ActorModels
 					};
 				}
 				// where the eyes and mouth are, for the faceposer's close-up and handles
-				var file = System.IO.Path.GetFileNameWithoutExtension( source.Path ).ToLowerInvariant();
+				var file = System.IO.Path.GetFileNameWithoutExtension( source.Path.Replace( '\\', '/' ) ).ToLowerInvariant(); // archive paths use \, which Linux doesn't split on
 				if ( vertices.Length > 0 && (file.StartsWith( "eye" ) || file.StartsWith( "mouth" )) )
 				{
 					var centre = Vector3.Zero;
