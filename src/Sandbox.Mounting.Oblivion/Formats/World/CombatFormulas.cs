@@ -18,10 +18,11 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 	public float WantsEngageCombat( int aggression, float disposition, float distance )
 	{
 		if ( aggression <= 0 ) return 0;
+		// the game sums in floats and keeps a whole number (SInt32), at most 100
 		float result = aggression * S( "fFightAggrMult", 1 ) + S( "fFightAggrBase", -80 )
-			+ disposition * S( "fFightDispMult", -1 ) + S( "fFightDispBase", 50 )
-			+ Math.Min( 0, distance * S( "fFightDistanceMult", -0.005f ) + S( "fFightDistanceBase", 1 ) );
-		return Math.Min( result, 100 );
+			+ ((int)disposition * S( "fFightDispMult", -1 ) + S( "fFightDispBase", 50 ))
+			+ Math.Min( 0, S( "fFightDistanceMult", -0.005f ) * distance + S( "fFightDistanceBase", 1 ) );
+		return Math.Min( (int)result, 100 );
 	}
 
 	/// <summary>
@@ -35,7 +36,7 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 		int person = (int)(((personality * S( "fDispActorPerMult", 1 ) + S( "fDispActorPerBase", 0 ))
 			+ (targetPersonality * S( "fDispTargetPerMult", 1 ) + S( "fDispTargetPerBase", 0 ))) * 0.5f);
 		float factionMult = S( "fDispTargetFactionMult", 1 );
-		int faction = (int)((factionRank * factionMult + S( "fDispTargetFactionRankBase", 0 )) * (factionReaction * factionMult));
+		int faction = (int)((factionRank * factionMult + S( "fDispTargetFactionRankBase", 1 )) * (factionReaction * factionMult));
 		int weapon = (int)((targetWeaponDrawn ? 1 : 0) * S( "fDispTargetWeaponBase", -10 ));
 		return Math.Clamp( person + faction + weapon, 0, 100 );
 	}
@@ -70,22 +71,31 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 	public float MaxDetectionDistance( bool exterior ) => S( "fSneakMaxDistance", 1500 ) * (exterior ? S( "fSneakExteriorDistanceMult", 2 ) : 1);
 
 	/// <summary>
-	/// AiFormulas::CalcDetectionLevel: how well an observer detects a target (above fSneakSeenMin, 0, it is seen).
-	/// <paramref name="light"/> is the light on the target (0..100), <paramref name="observerSneak"/> the observer's sneak
-	/// (a creature's Stealth), <paramref name="targetSneak"/> the target's sneak skill when sneaking.
+	/// AiFormulas::CalcDetectionLevel: how well an observer detects a target (above fSneakSeenMin, 0, it is seen); a whole
+	/// number, as the game's. <paramref name="light"/> is the light on the target (0..100), <paramref name="observerSneak"/>
+	/// the observer's sneak (a creature's Stealth), <paramref name="targetSneak"/> the target's sneak skill when sneaking; the
+	/// game takes them, and the boot weight, as integers, and caps both skills at 100. Past the farthest distance it returns
+	/// 0 unless the target attacked (HighProcess::RunDetection doesn't call it then: the target is lost, at
+	/// <see cref="MinCombatDetection"/>). No blindness, chameleon, swimming or sleep.
 	/// </summary>
 	public float DetectionLevel( float distance, bool exterior, bool lineOfSight, bool targetMoving, bool targetRunning, float bootWeight,
 		bool targetInCombat, float light, float observerSneak, float targetSneak, bool targetSneaking, bool attacked )
 	{
 		float max = MaxDetectionDistance( exterior );
-		if ( distance > max && !attacked ) return -100;
-		float d = Math.Max( (max - distance) / max, 0 );
-		float sound = (targetMoving ? bootWeight * S( "fSneakBootWeightMult", 1 ) + S( "fSneakBootWeightBase", 7 ) : 0) * (targetRunning ? S( "fSneakRunningMult", 1.5f ) : 1)
-			+ (targetInCombat ? S( "fSneakTargetInCombatBonus", 25 ) : 0);
-		sound *= d * (lineOfSight ? 1 : S( "fSneakSoundLosMult", 0.5f )) * S( "fSneakSoundsMult", 1.6f );
-		float lit = light * (lineOfSight ? 1 : 0) * d * S( "fSneakLightMult", 1.2f );
-		float skill = (d * observerSneak - (targetSneaking ? targetSneak : 0)) * S( "fSneakSkillMult", 0.75f );
-		return S( "fSneakBaseValue", -25 ) + sound + lit + skill + (attacked ? S( "fSneakTargetAttackBonus", 100 ) : 0);
+		if ( max < distance && !attacked ) return 0;
+		float d = (max - distance) / max;
+		float boots = targetMoving ? (int)bootWeight * S( "fSneakBootWeightMult", 1 ) + S( "fSneakBootWeightBase", 7 ) : 0;
+		float combat = targetInCombat ? S( "fSneakTargetInCombatBonus", 25 ) : 0;
+		float running = targetRunning ? S( "fSneakRunningMult", 1.5f ) : 1;
+		float sound = (running * boots + combat) * d * (lineOfSight ? 1 : S( "fSneakSoundLosMult", 0.5f )) * S( "fSneakSoundsMult", 1.6f );
+		sound = Math.Max( sound, 0 );
+		float lit = ((int)light + S( "fDetectionSneakLightMod", 0 )) * ((lineOfSight ? 1 : 0) * d) * S( "fSneakLightMult", 1.2f );
+		lit = Math.Max( lit, 0 );
+		int observer = Math.Min( (int)observerSneak, 100 ), target = Math.Min( (int)targetSneak, 100 );
+		float skill = (d * observer - target * (targetSneaking ? 1 : 0)) * S( "fSneakSkillMult", 0.75f );
+		float attack = attacked ? S( "fSneakTargetAttackBonus", 100 ) : 0;
+		float total = S( "fSneakBaseValue", -25 ) + sound + lit + attack + skill;
+		return total is > 0 and < 1 ? 1 : (int)total;
 	}
 
 	/// <summary>The fatigue multiplier on damage (CalcFatigueMult), fatigue as a fraction of its maximum.</summary>

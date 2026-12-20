@@ -75,6 +75,34 @@ public class CombatTests( ITestOutputHelper output )
 		Assert.Equal( 40, GameSettings.ReadFloats( OblivionData.Master )["iAIDefaultAttackChance"] );
 	}
 
+	/// <summary>AiFormulas::CalcDetectionLevel and WantsEngageCombat as the game works them: whole numbers, 0 out of range.</summary>
+	[SkippableFact]
+	public void DetectionAndEngageFollowTheGame()
+	{
+		OblivionData.Require();
+		var gmst = GameSettings.ReadFloats( OblivionData.Master );
+		var formulas = new CombatFormulas( gmst );
+		float max = formulas.MaxDetectionDistance( true );
+		float At( float distance, bool attacked = false, float light = 50, float observer = 50 ) =>
+			formulas.DetectionLevel( distance, true, true, true, false, 0, false, light, observer, 0, false, attacked );
+		// at the limit everything distance-weighted is gone, leaving the base value; past it 0 unless attacked
+		Assert.Equal( (int)gmst.GetValueOrDefault( "fSneakBaseValue", -25 ), At( max ) );
+		Assert.Equal( 0, At( max + 1 ) );
+		Assert.NotEqual( 0, At( max + 1, attacked: true ) );
+		// whole numbers, skills capped at 100, and the light term never negative (fDetectionSneakLightMod -5 in the dark)
+		for ( float x = 0; x < max; x += 37.3f ) Assert.Equal( MathF.Truncate( At( x ) ), At( x ) );
+		Assert.Equal( At( 300, observer: 100 ), At( 300, observer: 250 ) );
+		Assert.Equal( At( 300, light: 0 ), At( 300, light: 2 ) );
+
+		var none = new CombatFormulas( null );
+		Assert.Equal( 0, none.WantsEngageCombat( 0, 0, 0 ) );
+		Assert.Equal( 100, none.WantsEngageCombat( 200, 0, 0 ) ); // capped
+		// (50 - 80) + (-50 + 50) + min(0, 1 - 0.005 × 100) = -30
+		Assert.Equal( -30, none.WantsEngageCombat( 50, 50, 100 ) );
+		// (88 - 80) + 0 + min(0, 1 - 1.5) = 7.5, kept as 7
+		Assert.Equal( 7, none.WantsEngageCombat( 88, 50, 300 ) );
+	}
+
 	/// <summary>
 	/// The morphs the .kf files drive: the mud crab's idle moves its eye stalks (frames L01/L03 of its eye's NiMorphData),
 	/// the rat's power attack its bite, as a compressed B-spline; the eye file holds the frames those tracks name.

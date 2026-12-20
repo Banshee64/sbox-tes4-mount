@@ -178,7 +178,9 @@ partial class OblivionCreatureNpc
 		bool running = OblivionTargets.Running( target, velocity );
 		bool sneaking = target.Root.GetComponentInChildren<PlayerController>()?.IsDucking == true;
 		bool attacked = target.Root == _attackedBy;
-		return Formulas.DetectionLevel( WorldPosition.Distance( target.WorldPosition ) / U, Exterior, CanSee( target ), moving, running, 0,
+		float distance = WorldPosition.Distance( target.WorldPosition ) / U;
+		if ( distance > Formulas.MaxDetectionDistance( Exterior ) ) return Formulas.MinCombatDetection; // HighProcess::RunDetection: lost
+		return Formulas.DetectionLevel( distance, Exterior, CanSee( target ), moving, running, 0,
 			OblivionTargets.InCombat( Scene, target ), OblivionTargets.LightOn( Scene, target ), Stats?.Sneak ?? 5,
 			sneaking ? OblivionTargets.PlayerSneak : 0, sneaking, attacked );
 	}
