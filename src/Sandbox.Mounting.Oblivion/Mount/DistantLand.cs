@@ -56,8 +56,11 @@ internal sealed class DistantLand
 		_blocks = DistantLandBlock.Find( mount.Archives, worldFormId ).Select( info => new Block { Info = info } ).ToList();
 		foreach ( var block in _blocks )
 		{
-			block.Vertices = Task.Run( () =>
+			block.Vertices = mount.RunWorker( _ =>
 			{
+				// the block's maps decoded here, so its spawn only uploads them
+				mount.PrefetchDds( block.Info.ColorPath );
+				mount.PrefetchDds( block.Info.NormalPath );
 				var mesh = DistantLandMesh.Read( NifFile.Read( mount.Archives.Read( block.Info.MeshPath ) ) );
 				block.Indices = mesh.Indices;
 				var vertices = new DistantLandVertex[mesh.Positions.Length];
@@ -66,11 +69,13 @@ internal sealed class DistantLand
 				return vertices;
 			} );
 		}
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: {_blocks.Count} distant land blocks, shown within {LoadDistance:0} units" );
+		OblivionLog.Info( $"{_blocks.Count} distant land blocks, shown within {LoadDistance:0} units" );
 	}
 
 	public int Count => _blocks.Count;
 	public int Spawned => _blocks.Count( b => b.Object.IsValid() );
+	/// <summary>Whether every block is spawned or has failed.</summary>
+	public bool Settled => _blocks.TrueForAll( b => b.Failed || b.Object.IsValid() );
 
 	/// <summary>
 	/// Per frame: spawns finished blocks (one a frame), shows the ones in range of any focus point, and cuts out the loaded
@@ -78,7 +83,9 @@ internal sealed class DistantLand
 	/// </summary>
 	public void Update( IReadOnlyList<Vector3> focus, Vector4 clipGame )
 	{
-		var block = _blocks.FirstOrDefault( b => b.Object is null && !b.Failed && b.Vertices.IsCompleted );
+		Block block = null;
+		foreach ( var b in _blocks )
+			if ( b.Object is null && !b.Failed && b.Vertices.IsCompleted ) { block = b; break; }
 		if ( block is not null )
 			Spawn( block );
 
@@ -88,7 +95,9 @@ internal sealed class DistantLand
 		foreach ( var b in _blocks )
 		{
 			if ( !b.Object.IsValid() ) continue;
-			b.Object.Enabled = focus.Any( p => InRange( b.Info, p ) );
+			bool shown = false;
+			for ( int i = 0; i < focus.Count && !shown; i++ ) shown = InRange( b.Info, focus[i] );
+			if ( b.Object.Enabled != shown ) b.Object.Enabled = shown;
 			if ( clipChanged || block == b )
 				b.Material.Set( "ClipRect", _clip );
 		}
@@ -104,10 +113,10 @@ internal sealed class DistantLand
 
 	void Spawn( Block block )
 	{
-		if ( block.Vertices.IsFaulted )
+		if ( !block.Vertices.IsCompletedSuccessfully )
 		{
 			block.Failed = true;
-			Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: distant land {block.Info.Stem} failed: {block.Vertices.Exception?.InnerException?.Message}" );
+			if ( block.Vertices.Exception is { } e ) OblivionLog.Error( $"distant land {block.Info.Stem} failed", e );
 			return;
 		}
 

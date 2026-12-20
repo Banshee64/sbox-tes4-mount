@@ -95,7 +95,7 @@ static class TerrainCells
 		return indices.ToArray();
 	}
 
-	public static PreparedCell Prepare( OblivionMount mount, CellEntry cell, uint worldWaterType )
+	public static PreparedCell Prepare( OblivionMount mount, CellEntry cell, uint worldWaterType, System.Threading.CancellationToken token = default )
 	{
 		var land = mount.ReadLand( cell );
 		if ( land is null )
@@ -112,6 +112,7 @@ static class TerrainCells
 
 		for ( int q = 0; q < 4; q++ )
 		{
+			token.ThrowIfCancellationRequested();
 			var source = quadrants[q];
 			var vertices = new TerrainVertex[source.Positions.Length];
 			for ( int i = 0; i < vertices.Length; i++ )
@@ -132,7 +133,7 @@ static class TerrainCells
 			prepared.QuadrantVertices[q] = vertices;
 			prepared.QuadrantTextures[q] = source.Textures.Select( mount.LandTexturePath ).ToArray();
 			foreach ( var path in prepared.QuadrantTextures[q] )
-				mount.ReadDds( path ); // decode now, off the main thread
+				mount.PrefetchDds( path ); // decode now, off the main thread
 		}
 
 		if ( cell.EffectiveWaterHeight is { } water && water != 0 )

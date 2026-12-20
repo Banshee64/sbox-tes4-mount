@@ -94,6 +94,7 @@ sealed class WorldSounds
 	(int X, int Y)? _regionCell;
 	List<RegionSound> _regionSounds = new();
 	readonly Dictionary<uint, Loop> _regionLoops = new();
+	readonly List<uint> _silent = new();
 	float _sinceRegion;
 
 	Weather _weather;
@@ -110,7 +111,7 @@ sealed class WorldSounds
 		_cells = cells;
 		var plugin = mount.Master;
 		var sounds = OblivionActors.Sounds;
-		_regionsTask = Task.Run( () => Regions.Read( plugin, sounds ) );
+		_regionsTask = mount.RunWorker( _ => Regions.Read( plugin, sounds ) );
 	}
 
 	static float Hour => float.IsFinite( OblivionSettings.Hour ) ? Math.Clamp( OblivionSettings.Hour, 0, 24 ) : OblivionSky.Hour;
@@ -128,6 +129,7 @@ sealed class WorldSounds
 	Weather CurrentWeather() => OblivionSky.WeatherOf( _mount, OblivionSky.ClimateOf( _mount, _worldFormId ) );
 
 	float _sinceWeatherCheck = float.MaxValue;
+	float _sinceWeatherRestart = float.MaxValue;
 
 	void UpdateWeather( float hour, float dt )
 	{
@@ -142,6 +144,7 @@ sealed class WorldSounds
 		{
 			StopWeather();
 			_weather = weather;
+			_sinceWeatherRestart = float.MaxValue; // the new weather's loops start now
 			// Sky::ActivateWeatherSounds: every sound of the weather, precipitation only with bPrecipitation (on by default)
 			foreach ( var entry in weather?.Sounds ?? [] )
 			{
@@ -150,14 +153,22 @@ sealed class WorldSounds
 				else _weatherLoops.Add( (entry, new Loop { Sound = sound, Flat = true }) );
 			}
 			if ( weather is not null )
-				Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: weather sounds for {weather.EditorId}: {string.Join( ", ", _weatherLoops.Select( w => $"{w.Entry.Type} {w.Loop.Sound.EditorId}" ).Concat( _thunder.Select( t => $"Thunder {t.Sound.EditorId}" ) ) )}" );
+				OblivionLog.Info( $"weather sounds for {weather.EditorId}: {string.Join( ", ", _weatherLoops.Select( w => $"{w.Entry.Type} {w.Loop.Sound.EditorId}" ).Concat( _thunder.Select( t => $"Thunder {t.Sound.EditorId}" ) ) )}" );
 		}
 
 		// Sky::UpdateSound with the weather settled (fCurrentWeatherPct 1): the loops at full volume, restarted when lost
 		// (SkySound::Play, at most once a second)
-		foreach ( var (_, loop) in _weatherLoops )
+		_sinceWeatherRestart += dt;
+		if ( _sinceWeatherRestart >= 1 )
 		{
-			if ( !loop.Playing ) loop.Start( 1 );
+			bool restarted = false;
+			foreach ( var (_, loop) in _weatherLoops )
+			{
+				if ( loop.Playing ) continue;
+				loop.Start( 1 );
+				restarted = true;
+			}
+			if ( restarted ) _sinceWeatherRestart = 0;
 		}
 
 		// thunder: one roll per sound every 30 ms while it isn't playing; volume 1 once past the weather's thunder fade-in
@@ -186,7 +197,10 @@ sealed class WorldSounds
 	void UpdateRegions( Vector3 focus, float hour, float dt )
 	{
 		foreach ( var loop in _regionLoops.Values ) loop.Step( dt );
-		foreach ( var id in _regionLoops.Where( p => p.Value.RemoveWhenSilent && !p.Value.Playing ).Select( p => p.Key ).ToList() )
+		_silent.Clear();
+		foreach ( var (id, loop) in _regionLoops )
+			if ( loop.RemoveWhenSilent && !loop.Playing ) _silent.Add( id );
+		foreach ( var id in _silent )
 			_regionLoops.Remove( id );
 
 		if ( _regions is null )
@@ -194,7 +208,7 @@ sealed class WorldSounds
 			if ( _regionsTask is not { IsCompleted: true } done ) return;
 			_regionsTask = null;
 			_regions = done.IsCompletedSuccessfully ? done.Result : new();
-			if ( done.Exception is { } e ) Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: couldn't read the regions: {e.InnerException?.Message}" );
+			if ( done.Exception is { } e ) OblivionLog.Error( "couldn't read the regions", e );
 		}
 
 		// PlayerCharacter::SetParentCell: a new cell gathers the sounds of the regions over it that hold the point
@@ -207,7 +221,8 @@ sealed class WorldSounds
 			_regionSounds = _cells.TryGet( cell.X, cell.Y, out var entry )
 				? Regions.SoundsAt( _regions, entry.Regions, _worldFormId, gamePoint.x, gamePoint.y, found )
 				: new List<RegionSound>();
-			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: cell {cell.X},{cell.Y} region sounds: {_regionSounds.Count} from {(found.Count == 0 ? "no region" : string.Join( ", ", found.Select( r => r.EditorId ) ))}" );
+			if ( OblivionLog.DebugEnabled )
+				OblivionLog.Debug( $"cell {cell.X},{cell.Y} region sounds: {_regionSounds.Count} from {(found.Count == 0 ? "no region" : string.Join( ", ", found.Select( r => r.EditorId ) ))}" );
 		}
 
 		_sinceRegion += dt;
@@ -284,8 +299,9 @@ sealed class WorldSounds
 			list.Add( placed );
 		}
 		_placed[key] = list;
+		if ( !OblivionLog.DebugEnabled ) return;
 		var kinds = sounds.GroupBy( s => s.Source.Kind ).Select( g => $"{g.Count()} {g.Key.ToString().ToLowerInvariant()}" );
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: cell {key.X},{key.Y}: {sounds.Count} sound sources ({string.Join( ", ", kinds )}; {loops} looping): {string.Join( ", ", sounds.Select( s => s.Sound.EditorId ).Distinct().Take( 6 ) )}" );
+		OblivionLog.Debug( $"cell {key.X},{key.Y}: {sounds.Count} sound sources ({string.Join( ", ", kinds )}; {loops} looping): {string.Join( ", ", sounds.Select( s => s.Sound.EditorId ).Distinct().Take( 6 ) )}" );
 	}
 
 	/// <summary>Stops a cell's sounds as it unloads.</summary>

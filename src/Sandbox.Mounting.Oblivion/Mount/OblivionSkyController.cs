@@ -25,6 +25,23 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	/// <summary>The scene the setting was last reset to its map default for.</summary>
 	static readonly WeakReference<Scene> _defaultsFor = new( null );
 
+	/// <summary>
+	/// The one controller that runs the setting and the clock (there is one per live scene): the active scene's, or while
+	/// the mount can't see the active scene, the first to claim it. The others wait.
+	/// </summary>
+	static OblivionSkyController _owner;
+
+	/// <summary>Whether the setting is on and its first sky not baked yet (comparison shots wait for it).</summary>
+	internal static bool Baking => _owner is { _active: true, _cube: null } owner && owner.IsValid();
+
+	/// <summary>Forgets the statics, as the mount shuts down.</summary>
+	internal static void ResetStatics()
+	{
+		LiveState = null;
+		_owner = null;
+		_defaultsFor.SetTarget( null );
+	}
+
 	bool _active;
 	readonly List<Component> _disabled = new();
 	GameObject _sun, _ambient, _sky, _fog;
@@ -51,7 +68,15 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		// only the game's current scene (Game.ActiveScene can be empty from the mount: then any scene it was added to)
 		if ( mount is null || Scene is null || !Scene.IsValid() )
 			return;
-		if ( Game.ActiveScene is { } active && active.IsValid() && !ReferenceEquals( Scene, active ) )
+		if ( Game.ActiveScene is { } active && active.IsValid() )
+		{
+			if ( !ReferenceEquals( Scene, active ) )
+				return;
+			_owner = this;
+		}
+		else if ( _owner is null || !_owner.IsValid() || !_owner.Active )
+			_owner = this;
+		else if ( _owner != this )
 			return;
 
 		// A new map: the sky setting goes back to that map's default
@@ -106,7 +131,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 			if ( done.IsCompletedSuccessfully && done.Result is { } data )
 				ShowCube( data );
 			else if ( done.Exception is { } error )
-				Sandbox.Internal.GlobalGameNamespace.Log.Warning( error, $"Oblivion: couldn't bake the sky: {error.InnerException?.Message ?? error.Message}" );
+				OblivionLog.Error( "couldn't bake the sky", error );
 		}
 
 		// Another bake once the hour has moved a game minute (two real seconds at 30×), one at a time
@@ -118,7 +143,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 			var weather = _weather;
 			var climate = _climate;
 			var state = SkyState.At( weather, climate, hour, daysPassed, OblivionActors.Settings );
-			_bake = System.Threading.Tasks.Task.Run( () => OblivionSky.Bake( mount, weather, climate, state ) );
+			_bake = mount.RunWorker( _ => OblivionSky.Bake( mount, weather, climate, state ) );
 		}
 	}
 
@@ -151,7 +176,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		_weather = OblivionSky.WeatherOf( mount, _climate );
 		if ( _climate is null || _weather is null )
 		{
-			Sandbox.Internal.GlobalGameNamespace.Log.Warning( "Oblivion: no climate or weather for the sky setting; it stays off" );
+			OblivionLog.Info( "no climate or weather for the sky setting; it stays off" );
 			OblivionSettings.SkyEnabled = false;
 			return false;
 		}
@@ -184,7 +209,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		_stateDays = _bakeDays = -1;
 		_sinceGlint = 1;
 		_sinceBake = 1;
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: sky setting on in '{Scene.Name}' ({_weather.EditorId}, {_climate.EditorId}), {_disabled.Count} map components switched off" );
+		OblivionLog.Info( $"sky setting on in '{Scene.Name}' ({_weather.EditorId}, {_climate.EditorId}), {_disabled.Count} map components switched off" );
 		return true;
 	}
 
@@ -218,11 +243,15 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		foreach ( var component in _disabled )
 			if ( component.IsValid() ) component.Enabled = true;
 		_disabled.Clear();
-		LiveState = null;
-		// the water's glint back to the scene's own sky
-		if ( mount is not null && OblivionSky.StateOf( mount, WorldSpace.TamrielFormId ) is { } own )
-			mount.UpdateWaterGlint( own );
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( "Oblivion: sky setting off; the map's own sky is back" );
+		// the shared state is the owner's (another scene's controller going doesn't touch it)
+		if ( _owner == this || _owner is null || !_owner.IsValid() )
+		{
+			LiveState = null;
+			// the water's glint back to the scene's own sky
+			if ( mount is not null && OblivionSky.StateOf( mount, WorldSpace.TamrielFormId ) is { } own )
+				mount.UpdateWaterGlint( own );
+		}
+		OblivionLog.Info( "sky setting off; the map's own sky is back" );
 	}
 
 	protected override void OnDisabled()
@@ -233,6 +262,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	protected override void OnDestroy()
 	{
 		if ( _active ) Deactivate( OblivionMount.Current );
+		if ( _owner == this ) _owner = null;
 		_oldCube?.Dispose();
 		_cube?.Dispose();
 		_oldCube = _cube = null;

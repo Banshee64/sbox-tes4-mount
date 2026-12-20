@@ -49,7 +49,7 @@ public static class OblivionSettings
 			var getOrAdd = e?.GetType().GetMethod( "GetOrAddMenu", [typeof( string ), typeof( int )] );
 			if ( getOrAdd?.Invoke( e, [MenuTitle, MenuOrder] ) is not Sandbox.UI.Menu menu )
 			{
-				Sandbox.Internal.GlobalGameNamespace.Log.Warning( "Oblivion: the settings bar has no GetOrAddMenu(string, int); no Oblivion menu" );
+				OblivionLog.Info( "the settings bar has no GetOrAddMenu(string, int); no Oblivion menu" );
 				return;
 			}
 
@@ -144,19 +144,49 @@ static class MenuBarBridge
 	static Type _interface, _listener;
 	static int _built;
 
-	/// <summary>The game's IMenuBarEvent: an interface some component in the scene implements (the sandbox's GameManager does).</summary>
-	/// Found on a scene component when there is one, else among the loaded assemblies (the newest, after a hotload).
-	static Type FindInterface( Scene scene ) =>
-		scene.GetAllComponents<Component>()
-			.SelectMany( c => c.GetType().GetInterfaces() )
-			.FirstOrDefault( IsMenuBarEvent )
-		?? AppDomain.CurrentDomain.GetAssemblies().Reverse()
-			.SelectMany( a => { try { return a.GetExportedTypes(); } catch { return Type.EmptyTypes; } } )
-			.FirstOrDefault( IsMenuBarEvent );
+	/// <summary>
+	/// The game's IMenuBarEvent: an interface some component in the scene implements (the sandbox's GameManager does).
+	/// Found on a scene component when there is one, else among the loaded assemblies (the newest, after a hotload); the
+	/// assembly scan is only repeated when assemblies have been loaded since.
+	/// </summary>
+	static Type FindInterface( Scene scene )
+	{
+		foreach ( var component in scene.GetAllComponents<Component>() )
+		{
+			if ( _interface is not null && _interface.IsInstanceOfType( component ) ) return _interface;
+			if ( component.GetType().GetInterfaces().FirstOrDefault( IsMenuBarEvent ) is { } found ) return found;
+		}
+		var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+		if ( assemblies.Length != _scannedAssemblies )
+		{
+			_scannedAssemblies = assemblies.Length;
+			_scannedInterface = assemblies.Reverse()
+				.SelectMany( a => { try { return a.GetExportedTypes(); } catch { return Type.EmptyTypes; } } )
+				.FirstOrDefault( IsMenuBarEvent );
+		}
+		return _scannedInterface;
+	}
+
+	static int _scannedAssemblies = -1;
+	static Type _scannedInterface;
+
+	/// <summary>Forgets what was found, as the mount shuts down.</summary>
+	public static void Reset()
+	{
+		_interface = _listener = _scannedInterface = null;
+		_scannedAssemblies = -1;
+	}
 
 	/// <summary>Whether a component in the scene provides the game's settings bar (the sandbox's GameManager).</summary>
-	public static bool HasMenuBar( Scene scene ) =>
-		scene.GetAllComponents<Component>().Any( c => c.GetType().GetInterfaces().Any( IsMenuBarEvent ) );
+	public static bool HasMenuBar( Scene scene )
+	{
+		foreach ( var component in scene.GetAllComponents<Component>() )
+		{
+			if ( _interface is not null && _interface.IsInstanceOfType( component ) ) return true;
+			if ( component.GetType().GetInterfaces().Any( IsMenuBarEvent ) ) return true;
+		}
+		return false;
+	}
 
 	static bool IsMenuBarEvent( Type i ) =>
 		i.IsInterface && i.Name == InterfaceName && i.GetMethod( "PopulateMenuBar" ) is { } m && m.GetParameters().Length == 1;

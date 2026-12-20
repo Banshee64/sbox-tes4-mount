@@ -42,10 +42,16 @@ static class Comparison
 	{
 		static readonly CultureInfo C = CultureInfo.InvariantCulture;
 		public override string ToString() => string.Format( C, "{0} {1:0.#} {2:0.#} {3:0.#} {4:0.##} {5:0.##}", Name, X, Y, Z, Heading, Pitch );
-		public static Viewpoint Parse( string line )
+		/// <summary>A line of the list (name x y z heading pitch); null when it isn't one.</summary>
+		public static Viewpoint TryParse( string line )
 		{
 			var p = line.Split( ' ', StringSplitOptions.RemoveEmptyEntries );
-			return new Viewpoint( p[0], float.Parse( p[1], C ), float.Parse( p[2], C ), float.Parse( p[3], C ), float.Parse( p[4], C ), float.Parse( p[5], C ) );
+			if ( p.Length != 6 ) return null;
+			var values = new float[5];
+			for ( int i = 0; i < 5; i++ )
+				if ( !float.TryParse( p[i + 1], NumberStyles.Float, C, out values[i] ) || !float.IsFinite( values[i] ) )
+					return null;
+			return new Viewpoint( SafeName( p[0] ), values[0], values[1], values[2], values[3], values[4] );
 		}
 
 		/// <summary>The camera in s&amp;box: position in inches, rotation from the heading (sbox yaw = 90 - heading).</summary>
@@ -77,11 +83,28 @@ static class Comparison
 
 	static Sandbox.Diagnostics.Logger Log => Sandbox.Internal.GlobalGameNamespace.Log;
 
+	/// <summary>A viewpoint name fit for a file name and a batch file: letters, digits, '-' and '_' only.</summary>
+	public static string SafeName( string name )
+	{
+		var sb = new StringBuilder( name.Length );
+		foreach ( var c in name )
+			sb.Append( char.IsAsciiLetterOrDigit( c ) || c is '-' or '_' ? c : '_' );
+		return sb.Length == 0 ? "view" : sb.ToString();
+	}
+
 	static List<Viewpoint> Load()
 	{
 		var data = FileSystem.Data;
 		if ( data is null || !data.FileExists( ListFile ) ) return new();
-		return data.ReadAllText( ListFile ).Split( '\n' ).Where( l => l.Trim().Length > 0 && !l.StartsWith( '#' ) ).Select( l => Viewpoint.Parse( l.Trim() ) ).ToList();
+		var list = new List<Viewpoint>();
+		foreach ( var raw in data.ReadAllText( ListFile ).Split( '\n' ) )
+		{
+			var line = raw.Trim();
+			if ( line.Length == 0 || line.StartsWith( '#' ) ) continue;
+			if ( Viewpoint.TryParse( line ) is { } view ) list.Add( view );
+			else Log.Warning( $"Oblivion: {ListFile}: skipped the line '{line}' (want: name x y z heading pitch)" );
+		}
+		return list;
 	}
 
 	static void Save( List<Viewpoint> list )
@@ -93,6 +116,14 @@ static class Comparison
 		{
 			data.WriteAllText( $"{Folder}/sandcmp{i + 1}", list[i].Batch() );
 			data.WriteAllText( $"{Folder}/sandcmp{i + 1}b", list[i].BatchAim() );
+		}
+		// batch files of viewpoints no longer in the list
+		foreach ( var file in data.FindFile( Folder, "sandcmp*", false ).ToList() )
+		{
+			var name = System.IO.Path.GetFileName( file );
+			var number = name["sandcmp".Length..].TrimEnd( 'b' );
+			if ( int.TryParse( number, NumberStyles.None, CultureInfo.InvariantCulture, out int n ) && n > list.Count )
+				data.DeleteFile( $"{Folder}/{name}" );
 		}
 		Log.Info( $"Oblivion: {list.Count} viewpoints saved; Oblivion batch files in {data.GetFullPath( Folder )}" );
 	}
@@ -113,7 +144,7 @@ static class Comparison
 	{
 		if ( Camera is not { } camera ) { Log.Warning( "Oblivion: no camera" ); return; }
 		var list = Load();
-		name = string.IsNullOrWhiteSpace( name ) ? $"view{list.Count + 1}" : name.Replace( ' ', '_' );
+		name = string.IsNullOrWhiteSpace( name ) ? $"view{list.Count + 1}" : SafeName( name.Trim() );
 		list.RemoveAll( v => v.Name == name );
 		var view = Viewpoint.Of( name, camera );
 		list.Add( view );
@@ -133,6 +164,12 @@ static class Comparison
 		var list = Load();
 		if ( list.Count == 0 ) { Log.Warning( "Oblivion: no viewpoints; mark some with oblivion_mark" ); return; }
 		if ( OblivionTerrainStreamer.Current is not { } streamer || !streamer.IsValid() ) { Log.Warning( "Oblivion: load Tamriel first" ); return; }
+		if ( _run is not null )
+		{
+			// a run already going: put everything back before the new one takes it again
+			Restore( Game.ActiveScene?.Camera, _run );
+			Log.Info( "Oblivion: the comparison run before was stopped" );
+		}
 		_run = new Run { Views = list };
 		Log.Info( $"Oblivion: comparison run over {list.Count} viewpoints" );
 	}
@@ -143,13 +180,19 @@ static class Comparison
 		public int Index = -1;
 		public RealTimeSince Since;
 		public bool Shot;
+		public bool Taken;
 		public float Fov;
 		public CameraComponent.Axis Axis;
+		public Transform CameraTransform;
+		public string ScreenshotPrefix;
 		public List<PlayerController> Players = new();
 		public List<Component> Hidden = new();
 	}
 
 	static Run _run;
+
+	/// <summary>Whether a run is going (the streamer then works out whether the view has settled).</summary>
+	public static bool Active => _run is not null;
 
 	/// <summary>Where the streamer should load instead of around the players (the viewpoint being shot).</summary>
 	public static Vector3? Focus => _run is { Index: >= 0 } r && r.Index < r.Views.Count ? r.Views[r.Index].Position : null;
@@ -159,13 +202,21 @@ static class Comparison
 	{
 		if ( _run is not { } run ) return;
 		var camera = scene.Camera;
-		if ( camera is null || !camera.IsValid() ) { _run = null; return; }
+		if ( camera is null || !camera.IsValid() )
+		{
+			Restore( null, run );
+			Log.Warning( "Oblivion: comparison run stopped: the scene has no camera" );
+			return;
+		}
 
 		if ( run.Index < 0 )
 		{
 			// Take the camera from the players for the run
+			run.Taken = true;
 			run.Fov = camera.FieldOfView;
 			run.Axis = camera.FovAxis;
+			run.CameraTransform = camera.WorldTransform;
+			run.ScreenshotPrefix = ConsoleSystem.GetValue( "screenshot_prefix", "sbox" );
 			foreach ( var player in scene.GetAllComponents<PlayerController>() )
 			{
 				if ( player.UseCameraControls ) { player.UseCameraControls = false; run.Players.Add( player ); }
@@ -207,14 +258,26 @@ static class Comparison
 
 	static void Finish( CameraComponent camera, Run run )
 	{
-		camera.FieldOfView = run.Fov;
-		camera.FovAxis = run.Axis;
+		Restore( camera, run );
+		Log.Info( "Oblivion: comparison run done" );
+	}
+
+	/// <summary>Gives back what the run took: the camera's view and place, the players' camera controls and bodies, the screenshot prefix.</summary>
+	static void Restore( CameraComponent camera, Run run )
+	{
+		if ( ReferenceEquals( _run, run ) ) _run = null;
+		if ( !run.Taken ) return;
+		run.Taken = false;
+		if ( camera is not null && camera.IsValid() )
+		{
+			camera.FieldOfView = run.Fov;
+			camera.FovAxis = run.Axis;
+			camera.WorldTransform = run.CameraTransform;
+		}
 		foreach ( var player in run.Players )
 			if ( player.IsValid() ) player.UseCameraControls = true;
 		foreach ( var renderer in run.Hidden )
 			if ( renderer.IsValid() ) renderer.Enabled = true;
-		ConsoleSystem.SetValue( "screenshot_prefix", "sbox" );
-		_run = null;
-		Log.Info( "Oblivion: comparison run done" );
+		ConsoleSystem.SetValue( "screenshot_prefix", run.ScreenshotPrefix ?? "sbox" );
 	}
 }

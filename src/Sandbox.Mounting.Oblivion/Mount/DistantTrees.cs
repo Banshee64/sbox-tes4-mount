@@ -29,6 +29,9 @@ sealed class DistantTrees
 
 	public const string Tag = "oblivion_distant_tree";
 
+	/// <summary>Cells beyond the range a left cell's trees are kept (disabled) before they are destroyed.</summary>
+	public const int RetainCells = 8;
+
 	sealed record CellTrees( (int X, int Y) Key, List<(TreeRecord Tree, TreeBillboardVertex[] Vertices, int[] Indices)> Meshes, int Count );
 
 	readonly OblivionMount _mount;
@@ -36,6 +39,9 @@ sealed class DistantTrees
 	readonly System.Threading.Tasks.Task<Dictionary<(int X, int Y), CellTrees>> _index;
 	readonly Dictionary<(int X, int Y), GameObject> _spawned = new();
 	readonly Dictionary<string, Material> _materials = new();
+	readonly DistantWindow _window = new();
+	int _version = -1;
+	bool _pending;
 	bool _logged;
 
 	public DistantTrees( OblivionMount mount, WorldCells cells, GameObject parent )
@@ -43,23 +49,22 @@ sealed class DistantTrees
 		_mount = mount;
 		_root = new GameObject( parent, true, "distant trees" );
 		_root.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
-		_index = System.Threading.Tasks.Task.Run( () => Index( mount, cells ) );
+		_index = mount.RunWorker( _ => Index( mount, cells ) );
 	}
+
+	/// <summary>Whether every cell in range is built (or the index failed): nothing left to do until the focus moves.</summary>
+	public bool Settled => _index.IsCompleted && (!_index.IsCompletedSuccessfully || (!_pending && _version >= 0));
 
 	static Dictionary<(int X, int Y), CellTrees> Index( OblivionMount mount, WorldCells cells )
 	{
-		var trees = Trees.Read( mount.Master );
+		var trees = CellObjects.TreesOf( mount );
 		var withBillboard = trees.Values.Where( t => t.HasDistantBillboard && mount.Archives.TryGet( t.BillboardTexture, out _ ) ).ToDictionary( t => t.FormId );
+		foreach ( var tree in withBillboard.Values )
+			mount.PrefetchDds( tree.BillboardTexture ); // decoded here; the main thread only uploads
 		var result = new Dictionary<(int X, int Y), CellTrees>();
-		foreach ( var cell in cells.Cells )
+		foreach ( var (key, instances) in CellObjects.DistantInstancesOf( mount, cells ) )
 		{
-			var path = DistantLod.PathFor( cells.World.EditorId, cell.X, cell.Y );
-			if ( !mount.Archives.TryGet( path, out _ ) )
-				continue;
-			List<DistantInstance> instances;
-			try { instances = DistantLod.Read( mount.Archives.Read( path ) ); }
-			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {path}: {e.Message}" ); continue; }
-
+			var cell = (X: key.X, Y: key.Y);
 			var origin = new System.Numerics.Vector3( cell.X * CellEntry.Size, cell.Y * CellEntry.Size, 0 );
 			var meshes = new List<(TreeRecord, TreeBillboardVertex[], int[])>();
 			int count = 0;
@@ -94,38 +99,67 @@ sealed class DistantTrees
 
 	/// <summary>
 	/// Shows the trees of every cell within <paramref name="range"/> of a focus cell, except those <paramref name="replaced"/>
-	/// says the loaded cell's own trees stand in for; builds up to <paramref name="budget"/> cells.
+	/// says the loaded cell's own trees stand in for; builds up to <paramref name="budget"/> cells. Does nothing while the
+	/// focus cells, <paramref name="replacedVersion"/> and the work left stay the same.
 	/// </summary>
-	public void Update( IReadOnlyList<(int X, int Y)> focus, int range, Func<(int X, int Y), bool> replaced, int budget )
+	public void Update( IReadOnlyList<(int X, int Y)> focus, int range, Func<(int X, int Y), bool> replaced, int replacedVersion, int budget )
 	{
 		if ( !_index.IsCompleted )
 			return;
-		if ( _index.IsFaulted )
+		if ( !_index.IsCompletedSuccessfully )
 		{
-			if ( !_logged ) Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: distant trees failed: {_index.Exception?.InnerException?.Message}" );
-			_logged = true;
+			if ( !_logged )
+			{
+				if ( _index.Exception is { } e ) OblivionLog.Error( "distant trees failed", e );
+				_logged = true;
+			}
 			return;
 		}
 
 		var index = _index.Result;
-		foreach ( var (key, cell) in index.OrderBy( p => focus.Min( f => Math.Max( Math.Abs( p.Key.X - f.X ), Math.Abs( p.Key.Y - f.Y ) ) ) ) )
+		bool moved = _window.Update( focus, range, index );
+		if ( !moved && replacedVersion == _version && !_pending )
+			return;
+		_version = replacedVersion;
+		_pending = false;
+
+		if ( moved )
 		{
-			bool show = focus.Any( f => Math.Max( Math.Abs( key.X - f.X ), Math.Abs( key.Y - f.Y ) ) <= range ) && !replaced( key );
-			if ( !_spawned.TryGetValue( key, out var go ) )
+			// cells that left the range: hidden, and destroyed once well out of it
+			List<(int X, int Y)> far = null;
+			foreach ( var (key, go) in _spawned )
 			{
-				if ( !show || budget <= 0 ) continue;
+				int distance = DistantWindow.Distance( key, focus );
+				if ( distance > range + RetainCells ) (far ??= new()).Add( key );
+				else if ( distance > range && go.IsValid() && go.Enabled ) go.Enabled = false;
+			}
+			if ( far is not null )
+				foreach ( var key in far )
+				{
+					_spawned[key]?.Destroy();
+					_spawned.Remove( key );
+				}
+		}
+
+		foreach ( var key in _window.Cells )
+		{
+			bool show = !replaced( key );
+			if ( !_spawned.TryGetValue( key, out var go ) || !go.IsValid() )
+			{
+				if ( !show ) continue;
+				if ( budget <= 0 ) { _pending = true; continue; }
 				budget--;
-				go = Spawn( cell );
+				go = Spawn( index[key] );
 				_spawned[key] = go;
 			}
-			if ( go.IsValid() && go.Enabled != show )
+			if ( go.Enabled != show )
 				go.Enabled = show;
 		}
 
-		if ( !_logged && _spawned.Count > 0 && budget > 0 )
+		if ( !_logged && !_pending && _spawned.Count > 0 )
 		{
 			_logged = true;
-			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: distant trees: {index.Values.Sum( c => c.Count )} in {index.Count} cells indexed; {_spawned.Where( p => p.Value.IsValid() ).Sum( p => index[p.Key].Count )} in {_spawned.Count} cells within {range} of the focus" );
+			OblivionLog.Info( $"distant trees: {index.Values.Sum( c => c.Count )} in {index.Count} cells indexed; {_spawned.Sum( p => index[p.Key].Count )} in {_spawned.Count} cells within {range} of the focus" );
 		}
 	}
 
