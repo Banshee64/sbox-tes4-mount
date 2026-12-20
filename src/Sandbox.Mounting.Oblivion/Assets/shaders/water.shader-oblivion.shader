@@ -339,7 +339,20 @@ public struct OblivionWater : ISurface
 				if ( OblivionReflectionUv( lighting, position, distance, normal, reflectUv ) )
 				{
 					float4 planar = OblivionPlanarReflection( lighting, i.Camera, reflectUv );
-					captureWeight = planar.a;
+
+					// The game's reflection map holds the whole mirrored scene, so its pushed lookup always finds something. The
+					// engine's capture has nothing where the push lands on a pixel over land (by the shore it can reach well inland),
+					// so fill those from the surface point's own reflection before falling back to the sky.
+					if ( planar.a < 1 )
+					{
+						float4 projected = lighting.ProjectPosition( position );
+						if ( projected.w > 0.0001 )
+						{
+							float4 own = OblivionPlanarReflection( lighting, i.Camera, projected.xy / projected.w * float2( 0.5, -0.5 ) + 0.5 );
+							planar += own * ( 1 - planar.a );
+						}
+					}
+					captureWeight = saturate( planar.a );
 					capturedReflection = planar.rgb;
 				}
 			}

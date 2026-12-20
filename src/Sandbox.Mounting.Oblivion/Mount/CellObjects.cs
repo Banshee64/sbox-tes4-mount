@@ -117,6 +117,38 @@ static class CellObjects
 		return result;
 	}
 
+	/// <summary>
+	/// Every distant object of a worldspace by cell, from its DistantLOD .lod files: each with its base's _far.nif model, the
+	/// only model the game draws for one (none when the base has no _far model). Trees are left to SpeedTree (any thread).
+	/// </summary>
+	public static Dictionary<(int X, int Y), List<(DistantInstance Instance, BaseObject Base, PreparedModel Model)>> PrepareDistant( OblivionMount mount, WorldCells cells )
+	{
+		var (bases, _) = Index( mount, cells );
+		var result = new Dictionary<(int X, int Y), List<(DistantInstance, BaseObject, PreparedModel)>>();
+		foreach ( var cell in cells.Cells )
+		{
+			var path = DistantLod.PathFor( cells.World.EditorId, cell.X, cell.Y );
+			if ( !mount.Archives.TryGet( path, out _ ) )
+				continue;
+			List<DistantInstance> instances;
+			try { instances = DistantLod.Read( mount.Archives.Read( path ) ); }
+			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {path}: {e.Message}" ); continue; }
+			foreach ( var instance in instances )
+			{
+				if ( !bases.TryGet( instance.BaseFormId, out var baseObject ) || baseObject.Kind == BaseKind.Tree || baseObject.Model is null )
+					continue;
+				var far = DistantLod.FarModel( baseObject.Model );
+				var model = far is null ? null : GetPrepared( mount, far );
+				if ( model is null || model.Parts.Count == 0 )
+					continue;
+				if ( !result.TryGetValue( (cell.X, cell.Y), out var list ) )
+					result[(cell.X, cell.Y)] = list = new();
+				list.Add( (instance, baseObject, model) );
+			}
+		}
+		return result;
+	}
+
 	static PreparedModel GetPrepared( OblivionMount mount, string model )
 	{
 		var path = "meshes\\" + model.ToLowerInvariant();
@@ -249,6 +281,24 @@ static class CellObjects
 			collider.Model = model;
 			collider.Static = true;
 		}
+		return go;
+	}
+
+	/// <summary>Tag on every distant object.</summary>
+	public const string DistantTag = "oblivion_distant_object";
+
+	/// <summary>Places one distant object (its _far model, no collision) under its distant cell (main thread).</summary>
+	public static GameObject SpawnDistant( OblivionMount mount, DistantInstance instance, BaseObject baseObject, PreparedModel prepared, GameObject cell )
+	{
+		var model = GetModel( mount, prepared );
+		if ( model is null )
+			return null;
+		var go = new GameObject( cell, true, (baseObject.EditorId ?? baseObject.FormId.ToString( "X8" )) + " (far)" );
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
+		go.Tags.Add( DistantTag );
+		var q = new NifModel.Transform( NVector3.Zero, PlacedReference.Orientation( instance.Angles ), 1 ).Rotation;
+		go.WorldTransform = new Transform( OblivionUnits.ToSbox( instance.Position ), new Rotation( q.X, q.Y, q.Z, q.W ), instance.Scale );
+		go.AddComponent<ModelRenderer>().Model = model;
 		return go;
 	}
 

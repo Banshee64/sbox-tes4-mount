@@ -52,6 +52,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 	readonly List<Vector3> _focus = new();
 	WorldCells _cells;
 	DistantLand _distantLand;
+	DistantObjects _distantObjects;
 	bool _loggedDistantLand;
 	(int X, int Y)? _lastCentre;
 	bool _warnedNoFocus;
@@ -151,7 +152,10 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		}
 
 		if ( LoadObjects )
+		{
 			UpdateObjects( mount, wanted );
+			UpdateDistantObjects( mount );
+		}
 		UpdateDistantLand( mount );
 		UpdateUnderwater( mount );
 		mount.UpdateWaves( RealTime.Now );
@@ -285,8 +289,22 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		}
 	}
 
+	/// <summary>
+	/// Distant objects out to uGridDistantCount cells beyond the loaded square, hidden in a cell once its own objects are
+	/// placed (so nothing goes missing while they load).
+	/// </summary>
+	void UpdateDistantObjects( OblivionMount mount )
+	{
+		_distantObjects ??= new DistantObjects( mount, _cells, GameObject );
+		var focus = _focus.Select( p => OblivionUnits.CellAt( p ) ).ToList();
+		int budget = ObjectsPerFrame;
+		_distantObjects.Update( focus, LoadRadius + DistantObjects.GridDistantCount,
+			key => _slots.TryGetValue( key, out var slot ) && slot.ObjectsDone && slot.Object.IsValid(), ref budget );
+	}
+
 	protected override void OnDestroy()
 	{
+		_distantObjects?.Destroy();
 		foreach ( var slot in _slots.Values )
 			slot.Object?.Destroy();
 		_slots.Clear();
