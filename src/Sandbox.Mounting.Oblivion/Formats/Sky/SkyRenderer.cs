@@ -16,9 +16,16 @@ public sealed record SkyImage( int Width, int Height, byte[] Rgba );
 /// <summary>A cloud layer: its mesh from clouds.nif, its texture and the weather's cloud colour for it.</summary>
 public sealed record SkyCloudLayer( NifGeometryData Mesh, SkyImage Texture, Vector3 Color, float Scroll = 0 );
 
+/// <summary>A piece of the climate's night sky model (stars.nif: the star field and nebula meshes) and its texture.</summary>
+public sealed record SkyStarMesh( NifGeometryData Mesh, SkyImage Texture );
+
+/// <summary>A moon to draw: where it is, its phase's texture (null at new moon) and the shadow texture.</summary>
+public sealed record SkyMoon( MoonState State, SkyImage Texture, SkyImage Shadow );
+
 /// <summary>
 /// Draws Oblivion's sky into the six faces of a cube map, the way the game draws it around the camera each frame: the
-/// background cleared to the fog colour, the atmosphere dome (SKY.vso/pso), the sun's disc (additive), the cloud layers
+/// background cleared to the fog colour, the atmosphere dome (SKY.vso/pso), the stars (SKYHORIZFADE, additive), the sun's
+/// disc (additive), the moons (each its shadow, alpha-blended, then its disc, additive), the cloud layers
 /// (SKYCLOUDS.vso, SKYTEX.pso) alpha-blended, then the sun's glare (additive, drawn in the pass after the sky). The game blends display values,
 /// so this does too: the faces hold display (gamma) colours.
 /// <para>Faces are in cube-map order (+X, −X, +Y, −Y, +Z, −Z) with the usual lookup convention, and the sky's axes are the
@@ -34,6 +41,8 @@ public static class SkyRenderer
 		public SkyState State;
 		public NifGeometryData Atmosphere;
 		public List<SkyCloudLayer> Clouds = [];
+		public List<SkyStarMesh> Stars = [];
+		public List<SkyMoon> Moons = [];
 		public SkyImage Sun, SunGlare;
 		/// <summary>The sun's alpha: its fade by time of day times the weather's share (and DATA sun glare for the glare).</summary>
 		public float SunAlpha = 1, SunGlareAlpha = 1;
@@ -73,11 +82,61 @@ public static class SkyRenderer
 				target.Draw( dome.Vertices, dome.Indices, i => Vertex( dome, i, null ), ( a, _ ) =>
 					new Vector4( (horizon * a.X + lower * a.Y + upper * a.Z) * input.Brightness, a.W ), Blend.Alpha );
 
+			// The stars (Stars.cpp; SKYHORIZFADE.vso, SKYSHORIZFADE.pso), additive: texture by the Stars colour (the game sets
+			// the vertex rgb to (1, 0, 0), so only BlendColor[0] counts), alpha texture by vertex alpha by the stars' alpha by
+			// a fade over the first 7 sky units above the eye (saturate(z / 7) in the vertex shader). The model turns about Z.
+			if ( input.State.StarsAlpha > 0 )
+			{
+				var starColor = input.State.Color( WeatherColorType.Stars );
+				float starAlpha = input.State.StarsAlpha, angle = input.State.StarsAngle;
+				foreach ( var piece in input.Stars )
+				{
+					var mesh = piece.Mesh;
+					var turned = new Vector3[mesh.Vertices.Length];
+					for ( int i = 0; i < turned.Length; i++ ) turned[i] = SkyState.RotateZ( mesh.Vertices[i], angle );
+					target.Draw( turned, mesh.Indices, i =>
+					{
+						var (color, uv) = Vertex( mesh, i, null );
+						// the horizon fade rides in x, which the shader doesn't otherwise use, so it interpolates exactly
+						return (new Vector4( Math.Clamp( turned[i].Z / 7f, 0, 1 ), 0, 0, color.W ), uv);
+					}, ( a, uv ) =>
+					{
+						var texel = Sample( piece.Texture, uv );
+						return new Vector4( new Vector3( texel.X, texel.Y, texel.Z ) * starColor, texel.W * a.W * starAlpha * a.X );
+					}, Blend.Additive );
+				}
+			}
+
 			// The sun's disc, additive, tinted by the sun colour (Sun.cpp; SKYT.vso, SKYTEX.pso)
 			var sun = input.State.SunDiscOffset;
 			var tint = input.State.Color( WeatherColorType.Sun ) * input.Brightness;
 			if ( sun is { } at && input.Sun is { } disc )
 				DrawBillboard( target, at, SunSize, disc, tint, input.SunAlpha );
+
+			// The moons (Moon.cpp; SKYT.vso, SKYTEX.pso): the shadow quad first, MoonShadow.dds by the upper sky colour,
+			// alpha-blended; then the phase's disc, white, additive. Both by the sky brightness (Params.y).
+			foreach ( var moon in input.Moons )
+			{
+				var m = moon.State;
+				Vector3[] corners = [m.Center - m.Right + m.Up, m.Center - m.Right - m.Up, m.Center + m.Right + m.Up, m.Center + m.Right - m.Up];
+				Vector2[] uvs = [new( 0, 0 ), new( 0, 1 ), new( 1, 0 ), new( 1, 1 )];
+				int[] quad = [0, 1, 2, 2, 1, 3];
+				if ( m.ShadowAlpha > 0 && moon.Shadow is { } shadow )
+				{
+					var upperSky = upper * input.Brightness;
+					target.Draw( corners, quad, i => (new Vector4( 1, 1, 1, m.ShadowAlpha ), uvs[i]), ( a, uv ) =>
+					{
+						var texel = Sample( shadow, uv, wrap: false );
+						return new Vector4( new Vector3( texel.X, texel.Y, texel.Z ) * upperSky, texel.W * a.W );
+					}, Blend.Alpha );
+				}
+				if ( m.Alpha > 0 && moon.Texture is { } moonDisc )
+					target.Draw( corners, quad, i => (new Vector4( 1, 1, 1, m.Alpha ), uvs[i]), ( a, uv ) =>
+					{
+						var texel = Sample( moonDisc, uv, wrap: false );
+						return new Vector4( new Vector3( texel.X, texel.Y, texel.Z ) * input.Brightness, texel.W * a.W );
+					}, Blend.Additive );
+			}
 
 			// The clouds, upper layer then lower: texture by the layer's cloud colour, alpha texture by vertex alpha (the
 			// game overwrites the vertex colours' rgb with (1, 0, 0), so only BlendColor[0], the cloud colour, counts)

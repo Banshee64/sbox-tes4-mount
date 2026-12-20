@@ -292,8 +292,9 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 	{
 		if ( Scene.Camera is not { } camera || !camera.IsValid() )
 			return;
-		_sky ??= OblivionSky.StateOf( mount, WorldFormId );
-		if ( _sky is null )
+		// the sky setting's live sky when it's on, else the scene's own
+		var sky = OblivionSkyController.LiveState ?? (_sky ??= OblivionSky.StateOf( mount, WorldFormId ));
+		if ( sky is null )
 			return;
 		if ( _waterScan > 1 )
 		{
@@ -306,7 +307,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		float z = camera.WorldPosition.z;
 		foreach ( var (body, type) in _water )
 			if ( body.IsValid() )
-				mount.UpdateUnderwater( body, type, z, _sky.Color( WeatherColorType.Sunlight ) );
+				mount.UpdateUnderwater( body, type, z, sky.Color( WeatherColorType.Sunlight ) );
 	}
 
 	/// <summary>

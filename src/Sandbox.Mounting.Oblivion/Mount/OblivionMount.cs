@@ -42,6 +42,7 @@ public sealed class OblivionMount : BaseGameMount
 	IReadOnlyDictionary<uint, WaterType> _waterTypes = new Dictionary<uint, WaterType>();
 	internal IReadOnlyDictionary<uint, Weather> Weathers { get; private set; } = new Dictionary<uint, Weather>();
 	internal IReadOnlyDictionary<uint, Climate> Climates { get; private set; } = new Dictionary<uint, Climate>();
+	internal IReadOnlyDictionary<uint, GameGlobal> Globals { get; private set; } = new Dictionary<uint, GameGlobal>();
 
 	internal PluginFile Master => _master;
 	internal ArchiveSet Archives => _archives;
@@ -92,6 +93,7 @@ public sealed class OblivionMount : BaseGameMount
 		_waterTypes = WaterType.ReadAll( _master );
 		Weathers = Weather.ReadAll( _master );
 		Climates = Climate.ReadAll( _master );
+		Globals = global::Oblivion.Formats.World.Globals.ReadAll( _master );
 
 		foreach ( var file in _archives.Under( "textures/landscape" ) )
 		{
@@ -357,6 +359,25 @@ public sealed class OblivionMount : BaseGameMount
 		body.Waves = false;
 	}
 
+	/// <summary>WATER000's sun glint: the Sunlight colour, towards the sun's disc; none while the sun is down.</summary>
+	static void SetGlint( Material material, SkyState sky )
+	{
+		var sunlight = sky.Color( WeatherColorType.Sunlight );
+		material.Set( "GlintColor", new Vector3( sunlight.X, sunlight.Y, sunlight.Z ) );
+		if ( sky.SunDiscOffset is { } disc )
+			material.Set( "GlintDirection", new Vector3( disc.X, disc.Y, disc.Z ).Normal );
+		material.Set( "HasGlint", sky.SunDiscOffset is null ? 0f : 1f );
+	}
+
+	/// <summary>Moves every Oblivion water material's sun glint to a new sky state (main thread).</summary>
+	internal void UpdateWaterGlint( SkyState sky )
+	{
+		lock ( _waterMaterials )
+			foreach ( var material in _waterMaterials.Values )
+				if ( material is not null )
+					SetGlint( material, sky );
+	}
+
 	Material CreateWaterMaterial( WaterType type, Material engineWater )
 	{
 		var material = Material.Create( $"oblivion/water/{type.EditorId ?? type.FormId.ToString( "X8" )}", WaterShader );
@@ -383,15 +404,7 @@ public sealed class OblivionMount : BaseGameMount
 		var texture = type.TexturePath is { } path ? GetTexture( path ) : null;
 		material.Set( "HasSurfaceTexture", texture is null ? 0f : 1f );
 		if ( OblivionSky.StateOf( this, WorldSpace.TamrielFormId ) is { } sky )
-		{
-			var sunlight = sky.Color( WeatherColorType.Sunlight );
-			material.Set( "GlintColor", new Vector3( sunlight.X, sunlight.Y, sunlight.Z ) );
-			if ( sky.SunDiscOffset is { } disc )
-			{
-				material.Set( "GlintDirection", new Vector3( disc.X, disc.Y, disc.Z ).Normal );
-				material.Set( "HasGlint", 1f );
-			}
-		}
+			SetGlint( material, sky );
 		if ( WavesOf( type ) is { } waves )
 		{
 			material.Set( "WaveNormals", waves.Texture );
