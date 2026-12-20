@@ -96,10 +96,10 @@ sealed partial class OblivionCreatureNpc
 		}
 	}
 
-	SoundHandle PlayCreatureSound( CreatureSoundType type, float volume, float frequency )
+	SoundHandle PlayCreatureSound( CreatureSoundType type, float volume, float frequency, GameObject at = null )
 	{
 		var id = Sounds.Pick( SoundList, type, _random );
-		return id != 0 && OblivionActors.Sounds.TryGetValue( id, out var sound ) ? OblivionSounds.Play( sound, GameObject, volume, frequency ) : default;
+		return id != 0 && OblivionActors.Sounds.TryGetValue( id, out var sound ) ? OblivionSounds.Play( sound, at ?? GameObject, volume, frequency ) : default;
 	}
 
 	/// <summary>
@@ -149,6 +149,32 @@ sealed partial class OblivionCreatureNpc
 		if ( Health <= 0 ) return;
 		if ( _voice.IsValid() && _voice.IsPlaying ) _voice.Stop( 0.05f );
 		_voice = PlayCreatureSound( CreatureSoundType.Hit, 1, 0 );
+	}
+
+	/// <summary>A blow that hits nothing: the unarmed swish, at the attacker (ImpactMixer::PlayHitSound with no target).</summary>
+	void PlayMissSound()
+	{
+		if ( OblivionActors.SoundsByEditorId.TryGetValue( "WPNSwishHand", out var swish ) ) OblivionSounds.Play( swish, GameObject, 0.98f );
+	}
+
+	/// <summary>
+	/// A blow landing, as ImpactMixer::PlayHitSound for an unarmed creature: its weapon sound (CREA_SOUND_WEAPON), else the
+	/// hand hit, at the target (volume 0.98); and the damage sound for what it hit (bone for an undead creature, fur for
+	/// another creature, flesh for anyone else), at a frequency 1 − (damage ÷ base health, at most 1) ÷ 10 − 0.05.
+	/// </summary>
+	void PlayHitSounds( GameObject target, float damage )
+	{
+		var at = target.Root;
+		var hit = PlayCreatureSound( CreatureSoundType.Weapon, 0.98f, 0, at );
+		if ( !hit.IsValid() && OblivionActors.SoundsByEditorId.TryGetValue( "WPNHitHand", out var hand ) ) OblivionSounds.Play( hand, at, 0.98f );
+		if ( damage <= 0 ) return;
+		var creature = at.GetComponentInChildren<OblivionCreatureNpc>()?.Creature;
+		// s&box's own NPCs and players count as people (flesh)
+		string name = creature is null ? "PHYDamageFlesh" : creature.Type == 2 ? "PHYDamageBone" : "PHYDamageFur";
+		if ( !OblivionActors.SoundsByEditorId.TryGetValue( name, out var damageSound ) ) return;
+		float baseHealth = creature?.Health > 0 ? creature.Health : 100;
+		float ratio = Math.Min( damage / baseHealth, 1 );
+		OblivionSounds.Play( damageSound, at, 0.98f, 1 - ratio / 10 - 0.05f );
 	}
 
 	/// <summary>Dying: its death sound (Actor::KillActor, CREA_SOUND_DEATH).</summary>

@@ -377,11 +377,13 @@ partial class OblivionCreatureNpc
 		if ( gap > reach + CombatFormulas.ReachMargin( reach ) || angle > Formulas.HitConeAngle )
 		{
 			Log( $"misses ({gap:0} units away, reach {reach:0}; {angle:0}° off)" );
+			PlayMissSound();
 			return;
 		}
 		var damageable = target.Root.GetComponentInChildren<Component.IDamageable>();
 		if ( damageable is null ) return;
 		float damage = AttackDamage;
+		PlayHitSounds( target, damage );
 		damageable.OnDamage( new DamageInfo( damage, GameObject, null )
 		{
 			Position = target.WorldPosition + Vector3.Up * 40,

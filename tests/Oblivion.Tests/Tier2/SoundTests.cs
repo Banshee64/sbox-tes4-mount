@@ -13,6 +13,9 @@ public class SoundTests( ITestOutputHelper output )
 		var sounds = Sounds.Read( OblivionData.Master );
 		var creatures = Creatures.Read( OblivionData.Master );
 		Assert.True( sounds.Count > 500 );
+		// the combat sounds the creatures' blows use, by editor ID
+		foreach ( var name in new[] { "WPNSwishHand", "WPNHitHand", "PHYDamageFur", "PHYDamageBone", "PHYDamageFlesh" } )
+			Assert.Contains( sounds.Values, s => s.EditorId == name );
 
 		// the sheep's own list, as the game has it; the timber wolf borrows the wolf's
 		var sheep = creatures.Values.Single( c => c.EditorId == "CreatureSheep" );
