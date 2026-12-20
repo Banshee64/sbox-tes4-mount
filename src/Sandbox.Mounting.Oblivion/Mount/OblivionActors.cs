@@ -19,6 +19,8 @@ static class OblivionActors
 	/// <summary>The animated model of each creature, to swap in a leveled list's pick.</summary>
 	public static readonly ConcurrentDictionary<uint, ActorModelLoader> AnimatedModels = new();
 	public static IReadOnlyDictionary<string, float> Settings = new Dictionary<string, float>();
+	/// <summary>Each faction's reactions to others, by form ID.</summary>
+	public static IReadOnlyDictionary<uint, Dictionary<uint, int>> FactionReactions = new Dictionary<uint, Dictionary<uint, int>>();
 	public static ActorMovement Movement = new( null );
 
 	public const string CreatureTagPrefix = "oblivion_crea_";

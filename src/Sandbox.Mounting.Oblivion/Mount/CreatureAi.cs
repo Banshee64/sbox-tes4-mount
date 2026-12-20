@@ -12,8 +12,22 @@ namespace Sandbox.Mounting.Oblivion;
 
 /// <summary>How fast each baked sequence of an actor model travels (s&amp;box units a second), by model resource name.</summary>
 /// <summary>A baked sequence's length (seconds) and text keys (seconds from its start).</summary>
-sealed record ActorSequence( float Duration, (float Time, string Text)[] TextKeys )
+/// <summary>
+/// A sequence's length, text keys and the morph weights it drives (per model morph, a weight per frame at
+/// <paramref name="FrameRate"/>; null while it holds the morph at 0).
+/// </summary>
+sealed record ActorSequence( float Duration, (float Time, string Text)[] TextKeys, Dictionary<string, float[]> Morphs = null, float FrameRate = 30 )
 {
+	/// <summary>The weight a morph has at a time into the sequence (looping ones wrap).</summary>
+	public float MorphWeight( string morph, float time, bool looping )
+	{
+		if ( Morphs is null || !Morphs.TryGetValue( morph, out var weights ) || weights is null || weights.Length == 0 ) return 0;
+		if ( looping && Duration > 0 ) time %= Duration;
+		float f = Math.Clamp( time * FrameRate, 0, weights.Length - 1 );
+		int a = (int)f, b = Math.Min( a + 1, weights.Length - 1 );
+		return weights[a] + (weights[b] - weights[a]) * (f - a);
+	}
+
 	/// <summary>When the attack lands: the first "Hit" key (keys may carry several lines).</summary>
 	public float? Hit => TextKeys.Where( k => k.Text.Split( '\n' ).Any( l => l.Trim().Equals( "Hit", StringComparison.OrdinalIgnoreCase ) ) )
 		.Select( k => (float?)k.Time ).FirstOrDefault();
@@ -24,10 +38,18 @@ static class ActorLocomotion
 	static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, float>> _speeds = new( StringComparer.OrdinalIgnoreCase );
 	static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, ActorSequence>> _sequences = new( StringComparer.OrdinalIgnoreCase );
 
-	public static void RegisterSequences( string model, IReadOnlyDictionary<string, ActorSequence> sequences )
+	public static void RegisterSequences( string model, IReadOnlyDictionary<string, ActorSequence> sequences, string[] animatedMorphs = null )
 	{
-		if ( !string.IsNullOrEmpty( model ) ) _sequences[Normalise( model )] = sequences;
+		if ( string.IsNullOrEmpty( model ) ) return;
+		_sequences[Normalise( model )] = sequences;
+		_morphs[Normalise( model )] = animatedMorphs ?? [];
 	}
+
+	/// <summary>The model's morphs that its sequences drive ("geometry|frame").</summary>
+	public static string[] AnimatedMorphs( string model ) =>
+		model is not null && _morphs.TryGetValue( Normalise( model ), out var m ) ? m : [];
+
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string[]> _morphs = new();
 
 	public static IReadOnlyDictionary<string, ActorSequence> Sequences( string model ) =>
 		model is not null && _sequences.TryGetValue( Normalise( model ), out var s ) ? s : null;
@@ -184,6 +206,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		UpdateCombatAwareness();
 		UpdateFlee();
 		Animate();
+		ApplyMorphs();
 		Diagnose();
 	}
 

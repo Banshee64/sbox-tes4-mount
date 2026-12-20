@@ -59,6 +59,27 @@ public sealed class NifMaterialColorController : NifInterpController
 	public ushort TargetColor { get; internal set; }
 }
 
+/// <summary>
+/// NiGeomMorpherController: blends its geometry's NiMorphData frames, each weighted by its own interpolator (a float track)
+/// over the controller's time (the mud crab's eye stalks, ship masts swaying).
+/// </summary>
+public sealed class NifGeomMorpherController : NifInterpController
+{
+	public int DataRef { get; internal set; } = -1;
+	public bool AlwaysUpdate { get; internal set; }
+	public int[] Interpolators { get; internal set; } = [];
+}
+
+/// <summary>
+/// NiMorphData: vertex frames. Frame 0 is the base shape; relative frames after it are offsets added at their weights,
+/// otherwise every frame is a whole shape and the result is their weighted sum (NiGeomMorpherController::Update).
+/// </summary>
+public sealed class NifMorphData : NifBlock
+{
+	public bool Relative { get; internal set; }
+	public (string Name, Vector3[] Vertices)[] Morphs { get; internal set; } = [];
+}
+
 /// <summary>NiMultiTargetTransformController: the nodes a controller manager's transform sequences drive.</summary>
 public sealed class NifMultiTargetTransformController : NifTimeController
 {

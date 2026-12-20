@@ -17,8 +17,10 @@ public static class GameSettings
 		{
 			if ( entry.IsGroup || entry.Record.IsDeleted ) continue;
 			var record = plugin.ReadRecord( entry.Offset );
-			if ( record.EditorId is { Length: > 1 } id && id[0] is 'f' or 'F' && record.Find( DATA ) is { Data.Length: >= 4 } data )
-				result[id] = data.AsSingle();
+			if ( record.EditorId is not { Length: > 1 } id || record.Find( DATA ) is not { Data.Length: >= 4 } data ) continue;
+			// float settings (fName) as they are, integer ones (iName) as their value: the combat rules read both by name
+			if ( id[0] is 'f' or 'F' ) result[id] = data.AsSingle();
+			else if ( id[0] is 'i' or 'I' ) result[id] = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian( data.Span );
 		}
 		return result;
 	}

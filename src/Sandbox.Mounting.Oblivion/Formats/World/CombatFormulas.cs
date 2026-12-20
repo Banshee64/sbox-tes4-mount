@@ -30,12 +30,40 @@ public sealed class CombatFormulas( IReadOnlyDictionary<string, float> settings 
 	/// plus the faction reaction, plus fDispTargetWeaponBase when the target has a weapon out; clamped 0..100 as
 	/// Actor::GetDisposition does. Whole numbers, as the game's.
 	/// </summary>
-	public float Disposition( int personality, int targetPersonality, float factionReaction, bool targetWeaponDrawn )
+	public float Disposition( int personality, int targetPersonality, int factionReaction, bool targetWeaponDrawn, int factionRank = -1 )
 	{
 		int person = (int)(((personality * S( "fDispActorPerMult", 1 ) + S( "fDispActorPerBase", 0 ))
 			+ (targetPersonality * S( "fDispTargetPerMult", 1 ) + S( "fDispTargetPerBase", 0 ))) * 0.5f);
+		float factionMult = S( "fDispTargetFactionMult", 1 );
+		int faction = (int)((factionRank * factionMult + S( "fDispTargetFactionRankBase", 0 )) * (factionReaction * factionMult));
 		int weapon = (int)((targetWeaponDrawn ? 1 : 0) * S( "fDispTargetWeaponBase", -10 ));
-		return Math.Clamp( person + (int)factionReaction + weapon, 0, 100 );
+		return Math.Clamp( person + faction + weapon, 0, 100 );
+	}
+
+	/// <summary>
+	/// How an actor's factions react to a target's (TESActorBaseData::GetFactionReaction): the strongest liking for a faction
+	/// they share, else the most hostile non-zero reaction to one of the target's, with the target's rank in that faction;
+	/// (0, -1) when no faction cares. Ranks below zero don't count.
+	/// </summary>
+	public static (int Reaction, int Rank) FactionReaction( (uint Faction, int Rank)[] mine, (uint Faction, int Rank)[] theirs,
+		IReadOnlyDictionary<uint, Dictionary<uint, int>> reactions )
+	{
+		if ( mine is null || theirs is null || reactions is null ) return (0, -1);
+		int highestSame = 0, lowestDifferent = 10000, highRank = 0, lowRank = 0;
+		foreach ( var (faction, _) in mine )
+		{
+			var table = reactions.TryGetValue( faction, out var t ) ? t : null;
+			foreach ( var (other, rank) in theirs )
+			{
+				if ( rank <= -1 ) continue;
+				int reaction = table is not null && table.TryGetValue( other, out var r ) ? r : 0;
+				if ( other == faction && highestSame < reaction ) { highestSame = reaction; highRank = rank; }
+				else if ( reaction != 0 && lowestDifferent > reaction ) { lowestDifferent = reaction; lowRank = rank; }
+			}
+		}
+		if ( highestSame != 0 ) return (highestSame, highRank);
+		if ( lowestDifferent != 10000 ) return (lowestDifferent, lowRank);
+		return (0, -1);
 	}
 
 	/// <summary>The farthest an actor detects anything: fSneakMaxDistance, doubled outdoors.</summary>

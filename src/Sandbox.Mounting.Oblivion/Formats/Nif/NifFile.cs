@@ -407,26 +407,33 @@ public sealed class NifFile
 				return block;
 			}
 			case "NiGeomMorpherController":
-				ReadInterpController( r );
-				r.U16(); // flags
-				r.I32(); // data
-				r.U8(); // always update
-				int interpolators = (int)r.U32();
-				r.Skip( 4 * interpolators );
-				if ( r.Version >= 0x0A020000 && r.BsVersion > 9 ) r.Skip( 4 * (int)r.U32() );
-				return Skipped( type );
+			{
+				var block = new NifGeomMorpherController { Type = type };
+				ReadInterpController( r, block );
+				r.U16(); // extra flags
+				block.DataRef = r.I32();
+				block.AlwaysUpdate = r.U8() != 0;
+				block.Interpolators = new int[r.U32()];
+				for ( int i = 0; i < block.Interpolators.Length; i++ ) block.Interpolators[i] = r.I32();
+				if ( r.Version >= 0x0A020000 && r.BsVersion > 9 ) r.Skip( 4 * (int)r.U32() ); // unknown ints
+				return block;
+			}
 			case "NiMorphData":
 			{
+				var block = new NifMorphData { Type = type };
 				int morphs = (int)r.U32();
 				int vertices = (int)r.U32();
-				r.U8(); // relative
+				block.Relative = r.U8() != 0;
+				block.Morphs = new (string, Vector3[])[morphs];
 				for ( int i = 0; i < morphs; i++ )
 				{
-					r.String(); // frame name
+					var frame = r.String();
 					if ( r.BsVersion < 10 ) r.F32(); // legacy weight
-					r.Skip( 12 * vertices );
+					var offsets = new Vector3[vertices];
+					for ( int v = 0; v < vertices; v++ ) offsets[v] = r.Vec3();
+					block.Morphs[i] = (frame, offsets);
 				}
-				return Skipped( type );
+				return block;
 			}
 			case "NiBSplineTransformInterpolator":
 			case "NiBSplineCompTransformInterpolator":
@@ -468,9 +475,14 @@ public sealed class NifFile
 				return Skipped( type );
 			case "NiBSplineFloatInterpolator":
 			case "NiBSplineCompFloatInterpolator":
-				r.Skip( 8 + 8 + 4 + 4 ); // times, data, basis, value, handle
-				if ( type == "NiBSplineCompFloatInterpolator" ) r.Skip( 8 );
-				return Skipped( type );
+			{
+				var block = new NifBSplineFloatInterpolator { Type = type, Compressed = type == "NiBSplineCompFloatInterpolator" };
+				block.Start = r.F32(); block.Stop = r.F32();
+				block.DataRef = r.I32(); block.BasisRef = r.I32();
+				block.Value = r.F32(); block.Handle = r.U32();
+				if ( block.Compressed ) { block.Offset = r.F32(); block.HalfRange = r.F32(); }
+				return block;
+			}
 			case "NiBSplinePoint3Interpolator":
 			case "NiBSplineCompPoint3Interpolator":
 				r.Skip( 8 + 8 + 12 + 4 );
@@ -1099,14 +1111,14 @@ public sealed class NifFile
 				if ( r.Version <= 0x0A01006E ) { r.I32(); r.U16(); } // blend interpolator, index
 				block.Priority = r.U8();
 				block.NodeName = r.String(); block.PropertyType = r.String(); block.ControllerType = r.String();
-				r.String(); r.String(); // controller id, interpolator id
+				block.ControllerId = r.String(); block.InterpolatorId = r.String();
 			}
 			else
 			{
 				block.Priority = r.U8();
 				block.PaletteRef = r.I32();
 				block.NodeNameOffset = r.I32(); block.PropertyTypeOffset = r.I32(); block.ControllerTypeOffset = r.I32();
-				r.I32(); r.I32(); // controller id, interpolator id offsets
+				block.ControllerIdOffset = r.I32(); block.InterpolatorIdOffset = r.I32();
 			}
 			sequence.Blocks[i] = block;
 		}
@@ -1529,8 +1541,8 @@ public sealed class NifControlledBlock
 {
 	public int InterpolatorRef = -1, ControllerRef = -1, PaletteRef = -1;
 	public byte Priority;
-	public string NodeName, PropertyType, ControllerType;
-	public int NodeNameOffset = -1, PropertyTypeOffset = -1, ControllerTypeOffset = -1;
+	public string NodeName, PropertyType, ControllerType, ControllerId, InterpolatorId;
+	public int NodeNameOffset = -1, PropertyTypeOffset = -1, ControllerTypeOffset = -1, ControllerIdOffset = -1, InterpolatorIdOffset = -1;
 }
 
 /// <summary>NiControllerSequence: a named animation (a .kf file's root), its targets, timing and text keys.</summary>
@@ -1606,6 +1618,21 @@ public sealed class NifBSplineTransformInterpolator : NifBlock
 	public bool Compressed { get; internal set; }
 	/// <summary>Translation offset, half range; rotation offset, half range; scale offset, half range.</summary>
 	public float[] Scalars { get; } = new float[6];
+}
+
+/// <summary>NiBSplineFloatInterpolator / NiBSplineCompFloatInterpolator: a float over an open cubic B-spline.</summary>
+public sealed class NifBSplineFloatInterpolator : NifBlock
+{
+	public float Start { get; internal set; }
+	public float Stop { get; internal set; }
+	public int DataRef { get; internal set; } = -1;
+	public int BasisRef { get; internal set; } = -1;
+	public float Value { get; internal set; }
+	/// <summary>Where its control points start in the spline data, or 0xFFFF for none (then <see cref="Value"/>).</summary>
+	public uint Handle { get; internal set; } = 0xFFFF;
+	public bool Compressed { get; internal set; }
+	public float Offset { get; internal set; }
+	public float HalfRange { get; internal set; }
 }
 
 public sealed class NifBSplineData : NifBlock

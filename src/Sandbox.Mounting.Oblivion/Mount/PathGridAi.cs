@@ -94,6 +94,9 @@ sealed class OblivionWanderSchedule : BaseSchedule
 		return from + new Vector3( (float)Math.Cos( angle ), (float)Math.Sin( angle ), 0 ) * radius;
 	}
 
+	/// <summary>Wandering stops the moment the creature has something to fight or flee from (the game's combat takes over).</summary>
+	protected override bool ShouldCancel() => Npc is OblivionCreatureNpc creature && (creature.CombatTarget.IsValid() || creature.Fleeing);
+
 	protected override void OnStart()
 	{
 		var npc = Npc;

@@ -32,6 +32,20 @@ public sealed class NifAnimation
 	public uint CycleType { get; private init; }
 	public (float Time, string Text)[] TextKeys { get; private init; } = [];
 	public IReadOnlyDictionary<string, NifTrack> Tracks { get; private init; }
+	/// <summary>
+	/// The morph weights it drives (NiGeomMorpherController blocks): per geometry, by <see cref="MorphGeometryKey"/>, and
+	/// morph frame name, a float track (the mud crab's eye stalks, the rat's bite).
+	/// </summary>
+	public IReadOnlyList<(string Geometry, string Frame, NifFloatTrack Track)> Morphs { get; private init; } = [];
+
+	/// <summary>A geometry's name as morph tracks match it: lower case, without the ":0" shape index Max appends.</summary>
+	public static string MorphGeometryKey( string name )
+	{
+		if ( string.IsNullOrEmpty( name ) ) return "";
+		int colon = name.LastIndexOf( ':' );
+		if ( colon > 0 && colon < name.Length - 1 && name[(colon + 1)..].All( char.IsDigit ) ) name = name[..colon];
+		return name.Trim().ToLowerInvariant();
+	}
 
 	public static NifAnimation Read( NifFile file )
 	{
@@ -39,11 +53,20 @@ public sealed class NifAnimation
 			?? throw new InvalidOperationException( "no NiControllerSequence" );
 		var palette = file.Blocks.OfType<NifStringPalette>().FirstOrDefault();
 		var tracks = new Dictionary<string, NifTrack>( StringComparer.OrdinalIgnoreCase );
+		var morphs = new List<(string, string, NifFloatTrack)>();
 		foreach ( var block in sequence.Blocks )
 		{
-			var name = block.NodeName ?? (file.Get<NifStringPalette>( block.PaletteRef ) ?? palette)?.At( block.NodeNameOffset );
+			var blockPalette = file.Get<NifStringPalette>( block.PaletteRef ) ?? palette;
+			var name = block.NodeName ?? blockPalette?.At( block.NodeNameOffset );
 			if ( string.IsNullOrEmpty( name ) ) continue;
 			int interpolator = block.InterpolatorRef;
+			if ( (block.ControllerType ?? blockPalette?.At( block.ControllerTypeOffset )) == "NiGeomMorpherController" )
+			{
+				var frame = block.InterpolatorId ?? blockPalette?.At( block.InterpolatorIdOffset );
+				if ( !string.IsNullOrEmpty( frame ) && NifFloatTrack.From( file, interpolator ) is { } weight )
+					morphs.Add( (MorphGeometryKey( name ), frame, weight) );
+				continue;
+			}
 			if ( interpolator < 0 && file.Get<NifKeyframeController>( block.ControllerRef ) is { } controller )
 			{
 				if ( controller.DataRef >= 0 && file.Get<NifTransformData>( controller.DataRef ) is { } old )
@@ -70,6 +93,7 @@ public sealed class NifAnimation
 			CycleType = sequence.CycleType,
 			TextKeys = file.Get<NifTextKeys>( sequence.TextKeysRef )?.Keys ?? [],
 			Tracks = tracks,
+			Morphs = morphs,
 		};
 	}
 

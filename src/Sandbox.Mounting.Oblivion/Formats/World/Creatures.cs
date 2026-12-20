@@ -16,7 +16,8 @@ namespace Oblivion.Formats.World;
 public sealed record CreatureRecord( uint FormId, string EditorId, string Name, string Skeleton, string[] Parts, string[] SpecialAnimations, float BaseScale,
 	int Combat = 50, int Health = 0, int AttackDamage = 0, int Speed = 50, int Aggression = 0, int Confidence = 50,
 	int Energy = 50, uint[] Packages = null,
-	int Type = 0, int Stealth = 5, int Personality = 50, int Reach = 32, int Level = 1, bool PcLevelOffset = false )
+	int Type = 0, int Stealth = 5, int Personality = 50, int Reach = 32, int Level = 1, bool PcLevelOffset = false,
+	(uint Faction, int Rank)[] Factions = null )
 {
 	/// <summary>Creature type 5: a giant, whose reach doubles (fCombatGiantCreatureReachMult).</summary>
 	public const int Giant = 5;
@@ -35,7 +36,25 @@ public static class Creatures
 	static readonly uint CREA = FourCC.Of( "CREA" ), MODL = FourCC.Of( "MODL" ), NIFZ = FourCC.Of( "NIFZ" ), KFFZ = FourCC.Of( "KFFZ" ),
 		BNAM = FourCC.Of( "BNAM" ), FULL = FourCC.Of( "FULL" ),
 		DATA = FourCC.Of( "DATA" ), AIDT = FourCC.Of( "AIDT" ), PKID = FourCC.Of( "PKID" ), RNAM = FourCC.Of( "RNAM" ),
-		ACBS = FourCC.Of( "ACBS" );
+		ACBS = FourCC.Of( "ACBS" ), SNAM = FourCC.Of( "SNAM" ), FACT = FourCC.Of( "FACT" ), XNAM = FourCC.Of( "XNAM" );
+
+	/// <summary>Each faction's reactions to others (FACT's XNAM: faction, modifier), by form ID.</summary>
+	public static Dictionary<uint, Dictionary<uint, int>> ReadFactionReactions( PluginFile plugin )
+	{
+		var result = new Dictionary<uint, Dictionary<uint, int>>();
+		if ( plugin.FindTopGroup( FACT ) is not { } group ) return result;
+		foreach ( var entry in plugin.Children( group ) )
+		{
+			if ( entry.IsGroup || entry.Record.IsDeleted ) continue;
+			var record = plugin.ReadRecord( entry.Offset );
+			var reactions = new Dictionary<uint, int>();
+			foreach ( var sub in record.Subrecords )
+				if ( sub.Type == XNAM && sub.Data.Length >= 8 )
+					reactions[BitConverter.ToUInt32( sub.Data.Span )] = BitConverter.ToInt32( sub.Data.Span[4..] );
+			result[record.FormId] = reactions;
+		}
+		return result;
+	}
 
 	public static Dictionary<uint, CreatureRecord> Read( PluginFile plugin )
 	{
@@ -67,7 +86,10 @@ public static class Creatures
 				data?[0] ?? 0, data?[3] ?? 5, data?[18] ?? 50,
 				record.Find( RNAM ) is { Data.Length: >= 1 } reach ? reach.Data.Span[0] : 32, // TESCreature's default reach is 32
 				// ACBS: flags (0x80 levels with the player), base spell points, fatigue, barter gold, level (or offset)
-				acbs is null ? 1 : BitConverter.ToInt16( acbs, 10 ), acbs is not null && (BitConverter.ToUInt32( acbs, 0 ) & 0x80) != 0 );
+				acbs is null ? 1 : BitConverter.ToInt16( acbs, 10 ), acbs is not null && (BitConverter.ToUInt32( acbs, 0 ) & 0x80) != 0,
+				// SNAM: faction, rank (signed byte), unused
+				record.Subrecords.Where( s => s.Type == SNAM && s.Data.Length >= 5 )
+					.Select( s => (BitConverter.ToUInt32( s.Data.Span ), (int)(sbyte)s.Data.Span[4]) ).ToArray() );
 		}
 		return result;
 	}

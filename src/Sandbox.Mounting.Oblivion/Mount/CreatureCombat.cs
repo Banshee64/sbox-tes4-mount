@@ -45,6 +45,40 @@ static class OblivionTargets
 		return false;
 	}
 
+	/// <summary>Whether something counts as a combatant at all: a player, or a living NPC (s&amp;box's or ours).</summary>
+	public static bool IsActor( GameObject go ) => go.IsValid() && (IsPlayer( go ) || go.Root.GetComponentInChildren<BaseNpc>() is { } npc && npc.Health > 0);
+
+	/// <summary>Every actor in the scene a creature could fight: players and living NPCs.</summary>
+	public static IEnumerable<GameObject> Actors( Scene scene ) =>
+		Players( scene ).Concat( scene.GetAll<BaseNpc>().Where( n => n.IsValid() && n.Health > 0 ).Select( n => n.GameObject ) ).Distinct();
+
+	/// <summary>How fast a target moves across the ground, from whatever moves it.</summary>
+	public static Vector3 Velocity( GameObject target )
+	{
+		var root = target.Root;
+		if ( root.GetComponentInChildren<PlayerController>() is { } player ) return player.Velocity.WithZ( 0 );
+		if ( root.GetComponentInChildren<NavMeshAgent>() is { } agent ) return agent.Velocity.WithZ( 0 );
+		if ( root.GetComponentInChildren<Rigidbody>() is { } body ) return body.Velocity.WithZ( 0 );
+		return Vector3.Zero;
+	}
+
+	/// <summary>Whether a target is running: a player past their walk speed, an NPC past its walking pace.</summary>
+	public static bool Running( GameObject target, Vector3 velocity )
+	{
+		var root = target.Root;
+		if ( root.GetComponentInChildren<PlayerController>() is { } player ) return velocity.Length > player.WalkSpeed * 1.1f;
+		if ( root.GetComponentInChildren<NavigationLayer>() is { WalkSpeed: > 0 } nav ) return velocity.Length > nav.WalkSpeed * 1.1f;
+		return false;
+	}
+
+	/// <summary>Whether a target is fighting: one of our creatures with a target, or anyone one of them is fighting.</summary>
+	public static bool InCombat( Scene scene, GameObject target )
+	{
+		var root = target.Root;
+		if ( root.GetComponentInChildren<OblivionCreatureNpc>() is { } creature ) return creature.CombatTarget.IsValid();
+		return scene.GetAll<OblivionCreatureNpc>().Any( c => c.IsValid() && c.CombatTarget.IsValid() && c.CombatTarget.Root == root );
+	}
+
 	public static float LightOn( Scene scene, GameObject target )
 	{
 		var from = target.WorldPosition + Vector3.Up * 40;
@@ -124,25 +158,56 @@ partial class OblivionCreatureNpc
 		return !hit.Hit;
 	}
 
+	/// <summary>
+	/// How well it detects a target (AiFormulas::CalcDetectionLevel). Only a player sneaks (crouched, at the stand-in sneak
+	/// skill); NPCs never do. The target's own combat counts, not the observer's.
+	/// </summary>
 	float DetectionOf( GameObject target )
 	{
-		var controller = target.Root.GetComponentInChildren<PlayerController>();
-		var velocity = controller?.Velocity.WithZ( 0 ) ?? Vector3.Zero;
+		var velocity = OblivionTargets.Velocity( target );
 		bool moving = velocity.Length > 10;
-		bool running = controller is not null && velocity.Length > controller.WalkSpeed * 1.1f;
-		bool sneaking = controller?.IsDucking == true;
-		bool attacked = target == _attackedBy;
+		bool running = OblivionTargets.Running( target, velocity );
+		bool sneaking = target.Root.GetComponentInChildren<PlayerController>()?.IsDucking == true;
+		bool attacked = target.Root == _attackedBy;
 		return Formulas.DetectionLevel( WorldPosition.Distance( target.WorldPosition ) / U, Exterior, CanSee( target ), moving, running, 0,
-			CombatTarget is not null, OblivionTargets.LightOn( Scene, target ), Creature?.Stealth ?? 5,
-			OblivionTargets.PlayerSneak, sneaking, attacked );
+			OblivionTargets.InCombat( Scene, target ), OblivionTargets.LightOn( Scene, target ), Creature?.Stealth ?? 5,
+			sneaking ? OblivionTargets.PlayerSneak : 0, sneaking, attacked );
 	}
+
+	/// <summary>
+	/// Its disposition toward a target (Actor::GetDisposition). Another Oblivion creature brings its personality and factions,
+	/// and has its weapon out while it fights; a player or an s&amp;box NPC has the stand-in personality and no factions (a
+	/// player's weapon is the sandbox's held weapon; an s&amp;box NPC's isn't known, so none).
+	/// </summary>
+	float DispositionTo( GameObject target )
+	{
+		int personality = OblivionTargets.PlayerPersonality;
+		(uint, int)[] factions = null;
+		bool weapon = false;
+		if ( target.Root.GetComponentInChildren<OblivionCreatureNpc>() is { Creature: { } other } creature )
+		{
+			personality = other.Personality;
+			factions = other.Factions;
+			weapon = creature.CombatTarget.IsValid();
+		}
+		else if ( OblivionTargets.IsPlayer( target ) )
+			weapon = OblivionTargets.WeaponDrawn( target );
+		var (reaction, rank) = CombatFormulas.FactionReaction( Creature.Factions, factions, OblivionActors.FactionReactions );
+		return Formulas.Disposition( Creature.Personality, personality, reaction, weapon, rank );
+	}
+
+	/// <summary>Whether a target may be fought now: the engine's NPC switches (AI off, notarget for players) are honoured.</summary>
+	static bool MayTarget( GameObject target ) => !(NpcConVars.NoTarget && OblivionTargets.IsPlayer( target ));
 
 	/// <summary>Twice a second: look for players to engage, or lose the one it's fighting (HighProcess::RunDetection).</summary>
 	void UpdateCombatAwareness()
 	{
 		if ( Creature is null || Health <= 0 || _sinceDetectionCheck < 0.5f ) return;
 		_sinceDetectionCheck = 0;
+		if ( !NpcConVars.Enabled ) return;
 
+		if ( CombatTarget.IsValid() && !MayTarget( CombatTarget ) ) { StopCombat( "notarget is on" ); return; }
+		if ( Fleeing && FleeFrom.IsValid() && !MayTarget( FleeFrom ) ) { StopCombat( "notarget is on" ); return; }
 		if ( CombatTarget.IsValid() )
 		{
 			if ( !OblivionTargets.IsAlive( CombatTarget ) ) { StopCombat( "its target died" ); return; }
@@ -152,20 +217,22 @@ partial class OblivionCreatureNpc
 		}
 		if ( CombatTarget is not null ) { StopCombat( "its target is gone" ); return; }
 
-		foreach ( var player in OblivionTargets.Players( Scene ) )
+		// the nearest actor it detects and wants to fight (the game's high process checks every actor near it)
+		float maxDistance = Formulas.MaxDetectionDistance( Exterior );
+		var candidates = OblivionTargets.Actors( Scene )
+			.Where( a => a.Root != GameObject.Root && MayTarget( a ) && OblivionTargets.IsAlive( a ) )
+			.Select( a => (Actor: a, Distance: WorldPosition.Distance( a.WorldPosition ) / U) )
+			.Where( a => a.Distance <= maxDistance )
+			.OrderBy( a => a.Distance );
+		foreach ( var (actor, distance) in candidates )
 		{
-			if ( !OblivionTargets.IsAlive( player ) ) continue;
-			float distance = WorldPosition.Distance( player.WorldPosition ) / U;
-			if ( distance > Formulas.MaxDetectionDistance( Exterior ) ) continue;
-			float detection = DetectionOf( player );
-			if ( detection <= Formulas.SeenMin ) continue;
-			float disposition = Formulas.Disposition( Creature.Personality, OblivionTargets.PlayerPersonality, 0, OblivionTargets.WeaponDrawn( player ) );
+			float disposition = DispositionTo( actor );
 			float engage = Formulas.WantsEngageCombat( Creature.Aggression, disposition, distance );
-			if ( engage > 0 )
-			{
-				EnterCombat( player, $"detected at {distance:0} units (detection {detection:0}, disposition {disposition:0}, engage {engage:0})" );
-				return;
-			}
+			if ( engage <= 0 ) continue;
+			float detection = DetectionOf( actor );
+			if ( detection <= Formulas.SeenMin ) continue;
+			EnterCombat( actor.Root, $"detected at {distance:0} units (detection {detection:0}, disposition {disposition:0}, engage {engage:0})" );
+			return;
 		}
 	}
 
@@ -211,7 +278,7 @@ partial class OblivionCreatureNpc
 	{
 		base.OnDamaged( e );
 		var attacker = e.Instigator;
-		if ( !attacker.IsValid() || attacker.Root == GameObject.Root || Health <= 0 ) return;
+		if ( !attacker.IsValid() || attacker.Root == GameObject.Root || Health <= 0 || !MayTarget( attacker ) ) return;
 		_attackedBy = attacker.Root;
 		if ( Fleeing )
 		{
@@ -307,6 +374,34 @@ partial class OblivionCreatureNpc
 			Normal = (target.WorldPosition - WorldPosition).WithZ( 0 ).Normal,
 		} );
 		Log( $"hits {target.Name} for {damage:0.0}" );
+	}
+
+	/// <summary>
+	/// Dead, its animation stops where it is: bones the ragdoll has no body for (the sheep's head) keep that pose instead of
+	/// playing on, as the game's dead actors stop animating.
+	/// </summary>
+	protected override void OnDeath( Component.IDamageable.DeathEvent e )
+	{
+		base.OnDeath( e );
+		if ( Renderer.IsValid() ) Renderer.Sequence.PlaybackRate = 0;
+		_action = null;
+	}
+
+	string[] _animatedMorphs;
+
+	/// <summary>
+	/// The morph weights the playing sequence drives (the .kf files' NiGeomMorpherController blocks: the mud crab's eye
+	/// stalks, the rat's bite, a dog panting); morphs it doesn't drive go back to 0, the part's own rest.
+	/// </summary>
+	void ApplyMorphs()
+	{
+		if ( !Renderer.IsValid() ) return;
+		_animatedMorphs ??= ActorLocomotion.AnimatedMorphs( Renderer.Model?.ResourcePath ) is { Length: > 0 } m ? m : ActorLocomotion.AnimatedMorphs( Renderer.Model?.Name );
+		if ( _animatedMorphs.Length == 0 ) return;
+		var sequence = Renderer.Sequence.Name is { } name ? Sequences?.GetValueOrDefault( name ) : null;
+		float time = sequence is null ? 0 : Renderer.Sequence.TimeNormalized * sequence.Duration;
+		foreach ( var morph in _animatedMorphs )
+			Renderer.Morphs.Set( morph, sequence?.MorphWeight( morph, time, false ) ?? 0 );
 	}
 
 	void Log( string text ) => Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Creature?.EditorId}) {text}" );

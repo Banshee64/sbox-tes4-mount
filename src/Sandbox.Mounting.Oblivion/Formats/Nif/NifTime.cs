@@ -57,11 +57,40 @@ public sealed class NifFloatTrack
 	public float Value;
 	public bool HasValue => Keys.Keys.Length > 0 || Value > -1e30f;
 
-	public float Sample( float t ) => Keys.Keys.Length > 0 ? NifAnimation.SampleFloat( Keys, t ) : Value;
+	/// <summary>A B-spline instead of keys (NiBSpline(Comp)FloatInterpolator), with its data and control point count.</summary>
+	public NifBSplineFloatInterpolator Spline;
+	public NifBSplineData SplineData;
+	public int SplinePoints;
+
+	public float Sample( float t )
+	{
+		if ( Spline is { Handle: not 0xFFFF } b && SplineData is { } data && SplinePoints > 0 )
+		{
+			float u = b.Stop > b.Start ? Math.Clamp( (t - b.Start) / (b.Stop - b.Start), 0, 1 ) : 0;
+			Span<float> weights = stackalloc float[4];
+			int first = NifAnimation.CubicBasis( u, SplinePoints, weights );
+			float value = 0;
+			for ( int k = 0; k < 4; k++ )
+			{
+				int at = (int)b.Handle + first + k;
+				float v = b.Compressed
+					? (at < data.Compact.Length ? data.Compact[at] / 32767f * b.HalfRange + b.Offset : 0)
+					: (at < data.Floats.Length ? data.Floats[at] : 0);
+				value += weights[k] * v;
+			}
+			return value;
+		}
+		return Keys.Keys.Length > 0 ? NifAnimation.SampleFloat( Keys, t ) : Value;
+	}
 
 	public static NifFloatTrack From( NifFile nif, int interpolator ) => nif.Get<NifBlock>( interpolator ) switch
 	{
 		NifFloatInterpolator f => new NifFloatTrack { Value = f.Value, Keys = nif.Get<NifFloatData>( f.DataRef )?.Keys ?? NifKeys<float>.Empty },
+		NifBSplineFloatInterpolator b => new NifFloatTrack
+		{
+			Value = b.Value, Spline = b, SplineData = nif.Get<NifBSplineData>( b.DataRef ),
+			SplinePoints = nif.Get<NifBSplineBasis>( b.BasisRef )?.ControlPoints ?? 0,
+		},
 		_ => null,
 	};
 }

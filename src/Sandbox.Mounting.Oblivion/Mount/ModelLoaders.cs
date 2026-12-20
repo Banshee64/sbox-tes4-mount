@@ -53,6 +53,7 @@ static class ModelResources
 		var movement = new ActorMovement( settings );
 		OblivionActors.Settings = settings;
 		OblivionActors.Movement = movement;
+		OblivionActors.FactionReactions = Creatures.ReadFactionReactions( mount.Master );
 		foreach ( var package in PackageRecord.Read( mount.Master ).Values ) OblivionActors.Packages[package.FormId] = package;
 		var leveled = LeveledCreature.Read( mount.Master );
 		foreach ( var list in leveled.Values ) OblivionActors.Leveled[list.FormId] = list;
