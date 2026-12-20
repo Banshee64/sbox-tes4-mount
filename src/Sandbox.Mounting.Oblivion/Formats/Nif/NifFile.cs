@@ -602,6 +602,7 @@ public sealed class NifFile
 							if ( kind == 3 ) key = key with { Tbc = r.Vec3() };
 							block.RotationKeys[i] = key;
 						}
+						NifRotation.FillDerived( block.RotationKeys, kind );
 					}
 				}
 				block.TranslationKeys = ReadVectorKeys( r );
@@ -1663,7 +1664,17 @@ public sealed class NifKeys<T>
 	public NifKey<T>[] Keys { get; init; } = [];
 }
 
-public readonly record struct NifQuatKey( float Time, Quaternion Value, Vector3 Tbc );
+/// <summary>
+/// A quaternion key: time, value, TCB parameters (tension, continuity, bias) for TCB keys, and the intermediate quaternions
+/// squad uses for Bezier and TCB keys (<see cref="NifRotation.FillDerived"/>).
+/// </summary>
+public readonly record struct NifQuatKey( float Time, Quaternion Value, Vector3 Tbc )
+{
+	/// <summary>The intermediate leaving this key (TCB A; Bezier's single intermediate).</summary>
+	public Quaternion Out { get; init; }
+	/// <summary>The intermediate arriving at this key (TCB B; Bezier's single intermediate).</summary>
+	public Quaternion In { get; init; }
+}
 
 /// <summary>NiTransformData / NiKeyframeData: rotation (quaternion keys, or three Euler angle groups when kind is 4), translation and scale keys.</summary>
 public sealed class NifTransformData : NifBlock

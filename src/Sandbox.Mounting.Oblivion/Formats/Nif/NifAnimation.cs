@@ -108,7 +108,7 @@ public sealed class NifAnimation
 			{
 				if ( data.TranslationKeys.Keys.Length > 0 ) translation = SampleVector( data.TranslationKeys, time );
 				if ( data.EulerKeys is { } euler ) rotation = Euler( euler, time );
-				else if ( data.RotationKeys.Length > 0 ) rotation = SampleQuat( data.RotationKeys, time );
+				else if ( data.RotationKeys.Length > 0 ) rotation = NifRotation.Sample( data.RotationKeys, data.RotationKind, time );
 				if ( data.ScaleKeys.Keys.Length > 0 ) scale = SampleFloat( data.ScaleKeys, time );
 			}
 			// Gamebryo's "invalid" pose markers (-FLT_MAX) mean not animated
@@ -283,20 +283,6 @@ public sealed class NifAnimation
 		return (Tangent( i, true ), Tangent( i + 1, false ));
 	}
 
-	internal static Quaternion SampleQuat( NifQuatKey[] keys, float time )
-	{
-		if ( time <= keys[0].Time || keys.Length == 1 ) return keys[0].Value;
-		if ( time >= keys[^1].Time ) return keys[^1].Value;
-		int lo = 0, hi = keys.Length - 1;
-		while ( hi - lo > 1 ) { int mid = (lo + hi) / 2; if ( keys[mid].Time <= time ) lo = mid; else hi = mid; }
-		float span = keys[lo + 1].Time - keys[lo].Time;
-		float t = span > 0 ? (time - keys[lo].Time) / span : 0;
-		var a = keys[lo].Value;
-		var b = keys[lo + 1].Value;
-		if ( Quaternion.Dot( a, b ) < 0 ) b = -b;
-		return Quaternion.Normalize( Quaternion.Slerp( a, b, t ) );
-	}
-
 	/// <summary>NiEulerRotKey: angles about X, Y, Z (radians) as one quaternion.</summary>
 	internal static Quaternion Euler( NifKeys<float>[] axes, float time )
 	{
@@ -311,5 +297,143 @@ public sealed class NifAnimation
 		float y = c2 * s1 * c0 + s2 * c1 * s0;
 		float z = -c2 * s1 * s0 + s2 * c1 * c0;
 		return new Quaternion( x, y, z, w );
+	}
+}
+
+/// <summary>
+/// Quaternion rotation keys as Gamebryo interpolates them: linear keys slerp, step keys (5) hold the earlier key until the
+/// next, and Bezier (2) and TCB (3) keys squad through intermediate quaternions computed once at load (NiBezRotKey,
+/// NiTCBRotKey::FillDerivedVals).
+/// </summary>
+public static class NifRotation
+{
+	/// <summary>
+	/// NiRotKey::FillDerivedVals and the Bezier/TCB ones: flips each key into the same hemisphere as the one before, clamps
+	/// |w| to 1, and for kinds 2 and 3 sets each key's incoming and outgoing intermediate quaternions.
+	/// </summary>
+	public static void FillDerived( NifQuatKey[] keys, uint kind )
+	{
+		for ( int i = 0; i + 1 < keys.Length; i++ )
+			if ( Quaternion.Dot( keys[i].Value, keys[i + 1].Value ) < 0 )
+				keys[i + 1] = keys[i + 1] with { Value = -keys[i + 1].Value };
+		for ( int i = 0; i < keys.Length; i++ )
+			if ( keys[i].Value.W is < -1 or > 1 )
+				keys[i] = keys[i] with { Value = keys[i].Value with { W = Math.Clamp( keys[i].Value.W, -1, 1 ) } };
+		if ( keys.Length < 2 || kind is not (2 or 3) )
+			return;
+
+		int last = keys.Length - 1;
+		var a = new Quaternion[keys.Length];
+		var b = new Quaternion[keys.Length];
+		for ( int i = 0; i <= last; i++ )
+		{
+			var previous = keys[Math.Max( i - 1, 0 )];
+			var next = keys[Math.Min( i + 1, last )];
+			if ( kind == 2 )
+				a[i] = b[i] = Intermediate( previous.Value, keys[i].Value, next.Value );
+			else
+				(a[i], b[i]) = TcbIntermediates( previous, keys[i], next );
+		}
+		for ( int i = 0; i <= last; i++ )
+			keys[i] = keys[i] with { Out = a[i], In = b[i] };
+	}
+
+	/// <summary>The rotation at <paramref name="time"/> (keys prepared by <see cref="FillDerived"/>).</summary>
+	public static Quaternion Sample( NifQuatKey[] keys, uint kind, float time )
+	{
+		if ( time <= keys[0].Time || keys.Length == 1 ) return keys[0].Value;
+		if ( time >= keys[^1].Time ) return keys[^1].Value;
+		int lo = 0, hi = keys.Length - 1;
+		while ( hi - lo > 1 ) { int mid = (lo + hi) / 2; if ( keys[mid].Time <= time ) lo = mid; else hi = mid; }
+		float span = keys[lo + 1].Time - keys[lo].Time;
+		float t = span > 0 ? (time - keys[lo].Time) / span : 0;
+		var k0 = keys[lo];
+		var k1 = keys[lo + 1];
+		switch ( kind )
+		{
+			case 5: return t < 1 ? k0.Value : k1.Value;
+			case 2 or 3: return Squad( t, k0.Value, k0.Out, k1.In, k1.Value );
+			default:
+			{
+				var a = k0.Value;
+				var b = k1.Value;
+				if ( Quaternion.Dot( a, b ) < 0 ) b = -b;
+				return Quaternion.Normalize( Quaternion.Slerp( a, b, t ) );
+			}
+		}
+	}
+
+	/// <summary>NiQuaternion::Squad: slerp(2t(1−t), slerp(t, p, q), slerp(t, a, b)).</summary>
+	static Quaternion Squad( float t, Quaternion p, Quaternion a, Quaternion b, Quaternion q )
+		=> Slerp( 2 * t * (1 - t), Slerp( t, p, q ), Slerp( t, a, b ) );
+
+	/// <summary>
+	/// NiQuaternion::Slerp: Jonathan Blow's counter-warped lerp, normalised, with no hemisphere flip (the squad arguments
+	/// can be on opposite sides).
+	/// </summary>
+	static Quaternion Slerp( float t, Quaternion p, Quaternion q )
+	{
+		float cos = Quaternion.Dot( p, q );
+		float warped = t <= 0.5f ? CounterWarp( t, cos ) : 1 - CounterWarp( 1 - t, cos );
+		var result = new Quaternion(
+			p.X + (q.X - p.X) * warped, p.Y + (q.Y - p.Y) * warped, p.Z + (q.Z - p.Z) * warped, p.W + (q.W - p.W) * warped );
+		float length = result.Length();
+		return length > 0 ? Scale( result, 1 / length ) : result;
+	}
+
+	static float CounterWarp( float t, float cos )
+	{
+		const float Attenuation = 0.82279687f, WorstCaseSlope = 0.58549219f;
+		float factor = 1 - Attenuation * cos;
+		float k = WorstCaseSlope * factor * factor;
+		return t * (k * t * (2 * t - 3) + 1 + k);
+	}
+
+	static Quaternion UnitInverse( Quaternion q ) => new( -q.X, -q.Y, -q.Z, q.W );
+
+	/// <summary>NiQuaternion::Log of a unit quaternion: (0, θ/sin θ · v).</summary>
+	static Quaternion Log( Quaternion q )
+	{
+		float angle = q.W <= -1 ? MathF.PI : q.W < 1 ? MathF.Acos( q.W ) : 0;
+		float sin = MathF.Sin( angle );
+		float coefficient = MathF.Abs( sin ) < 0.001f ? 1 : angle / sin;
+		return new Quaternion( q.X * coefficient, q.Y * coefficient, q.Z * coefficient, 0 );
+	}
+
+	/// <summary>NiQuaternion::Exp of a pure quaternion: (cos θ, sin θ/θ · v).</summary>
+	static Quaternion Exp( Quaternion q )
+	{
+		float angle = MathF.Sqrt( q.X * q.X + q.Y * q.Y + q.Z * q.Z );
+		float sin = MathF.Sin( angle ), cos = MathF.Cos( angle );
+		float coefficient = MathF.Abs( sin ) < 0.001f ? 1 : sin / angle;
+		return new Quaternion( q.X * coefficient, q.Y * coefficient, q.Z * coefficient, cos );
+	}
+
+	static Quaternion Scale( Quaternion q, float f ) => new( q.X * f, q.Y * f, q.Z * f, q.W * f );
+
+	/// <summary>NiQuaternion::Intermediate: q1 · exp(−¼ (log(q1⁻¹ q0) + log(q1⁻¹ q2))).</summary>
+	static Quaternion Intermediate( Quaternion q0, Quaternion q1, Quaternion q2 )
+	{
+		var inverse = UnitInverse( q1 );
+		return q1 * Exp( Scale( Log( inverse * q0 ) + Log( inverse * q2 ), -0.25f ) );
+	}
+
+	/// <summary>NiTCBRotKey::CalculateDVals: the outgoing (A) and incoming (B) intermediates of a TCB key.</summary>
+	static (Quaternion A, Quaternion B) TcbIntermediates( NifQuatKey previous, NifQuatKey key, NifQuatKey next )
+	{
+		var logPrevious = Log( UnitInverse( previous.Value ) * key.Value );
+		var logNext = Log( UnitInverse( key.Value ) * next.Value );
+		float tension = key.Tbc.X, continuity = key.Tbc.Y, bias = key.Tbc.Z;
+		float inverse = 1 / (next.Time - previous.Time);
+		float mt = 1 - tension, mc = 1 - continuity, pc = 1 + continuity, mb = 1 - bias, pb = 1 + bias;
+
+		float adjust = (key.Time - previous.Time) * inverse;
+		var tangentOut = Scale( logNext, adjust * mt * mc * mb ) + Scale( logPrevious, adjust * mt * pc * pb );
+		var a = key.Value * Exp( Scale( tangentOut - logNext, 0.5f ) );
+
+		adjust = (next.Time - key.Time) * inverse;
+		var tangentIn = Scale( logNext, adjust * mt * pc * mb ) + Scale( logPrevious, adjust * mt * mc * pb );
+		var b = key.Value * Exp( Scale( logPrevious - tangentIn, 0.5f ) );
+		return (a, b);
 	}
 }
