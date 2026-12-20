@@ -61,7 +61,7 @@ public static class OblivionSettings
 		}
 		catch ( Exception ex )
 		{
-			Sandbox.Internal.GlobalGameNamespace.Log.Warning( ex, $"Oblivion: couldn't fill the settings menu: {ex.Message}" );
+			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: couldn't fill the settings menu: {ex.Message} [{ex}]" );
 		}
 	}
 

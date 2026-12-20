@@ -59,7 +59,7 @@ static class StreamerWatcher
 		catch ( Exception e )
 		{
 			_queued = 0;
-			if ( _scanFailures++ < 3 ) Sandbox.Internal.GlobalGameNamespace.Log.Warning( e, $"Oblivion: the scene watcher failed: {e}" );
+			if ( _scanFailures++ < 3 ) Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: the scene watcher failed: {e}" );
 		}
 	}
 
@@ -102,14 +102,14 @@ static class StreamerWatcher
 			}
 			catch ( Exception e )
 			{
-				log.Warning( e, $"Oblivion: couldn't add the terrain streamer: {e.Message}" );
+				log.Info( $"Oblivion: couldn't add the terrain streamer: {e.Message} [{e}]" );
 			}
 		}
 
 		try { AttachSkySettings( Game.ActiveScene ); }
 		catch ( Exception e )
 		{
-			if ( !_skyFailed ) log.Warning( e, $"Oblivion: couldn't attach the sky settings: {e}" );
+			if ( !_skyFailed ) log.Info( $"Oblivion: couldn't attach the sky settings: {e}" );
 			_skyFailed = true;
 		}
 
@@ -150,9 +150,11 @@ static class StreamerWatcher
 				go = new GameObject( true, OblivionSkyController.ObjectName );
 				go.Flags |= GameObjectFlags.Hidden | GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 				try { AddHidden<OblivionSkyController>( go ); }
-				catch ( Exception e ) { log.Warning( e, $"Oblivion: couldn't add the sky setting: {e.Message}" ); }
+				catch ( Exception e ) { log.Info( $"Oblivion: couldn't add the sky setting: {e.Message} [{e}]" ); }
 			}
 			_menuTries++;
+			if ( _menuTries == 1 || _menuTries % 10 == 0 )
+				log.Info( $"Oblivion: settings menu, try {_menuTries} in scene '{scene.Name}'" );
 
 			try
 			{
@@ -169,7 +171,7 @@ static class StreamerWatcher
 			}
 			catch ( Exception e )
 			{
-				log.Warning( e, $"Oblivion: couldn't add the settings menu ({(e.InnerException ?? e).Message}); use the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle" );
+				log.Info( $"Oblivion: couldn't add the settings menu ({(e.InnerException ?? e).Message}); use the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle [{e}]" );
 			}
 		}
 	}
