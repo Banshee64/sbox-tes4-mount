@@ -73,7 +73,7 @@ public sealed class NifAnimation
 		};
 	}
 
-	sealed class KeyTrack( NifTransformData data, NifTransformInterpolator pose ) : NifTrack
+	internal sealed class KeyTrack( NifTransformData data, NifTransformInterpolator pose ) : NifTrack
 	{
 		public override NifPose Sample( float time )
 		{
@@ -95,7 +95,7 @@ public sealed class NifAnimation
 		}
 	}
 
-	sealed class BSplineTrack( NifBSplineTransformInterpolator b, NifBSplineData data, int count ) : NifTrack
+	internal sealed class BSplineTrack( NifBSplineTransformInterpolator b, NifBSplineData data, int count ) : NifTrack
 	{
 		public override NifPose Sample( float time )
 		{
@@ -186,7 +186,7 @@ public sealed class NifAnimation
 		return (lo, span > 0 ? (time - keys[lo].Time) / span : 0);
 	}
 
-	static float SampleFloat( NifKeys<float> group, float time )
+	internal static float SampleFloat( NifKeys<float> group, float time )
 	{
 		var keys = group.Keys;
 		var (i, t) = Segment( keys, time );
@@ -204,7 +204,7 @@ public sealed class NifAnimation
 		}
 	}
 
-	static Vector3 SampleVector( NifKeys<Vector3> group, float time )
+	internal static Vector3 SampleVector( NifKeys<Vector3> group, float time )
 	{
 		var keys = group.Keys;
 		var (i, t) = Segment( keys, time );
@@ -259,7 +259,7 @@ public sealed class NifAnimation
 		return (Tangent( i, true ), Tangent( i + 1, false ));
 	}
 
-	static Quaternion SampleQuat( NifQuatKey[] keys, float time )
+	internal static Quaternion SampleQuat( NifQuatKey[] keys, float time )
 	{
 		if ( time <= keys[0].Time || keys.Length == 1 ) return keys[0].Value;
 		if ( time >= keys[^1].Time ) return keys[^1].Value;
@@ -274,7 +274,7 @@ public sealed class NifAnimation
 	}
 
 	/// <summary>NiEulerRotKey: angles about X, Y, Z (radians) as one quaternion.</summary>
-	static Quaternion Euler( NifKeys<float>[] axes, float time )
+	internal static Quaternion Euler( NifKeys<float>[] axes, float time )
 	{
 		Span<float> angle = stackalloc float[3];
 		for ( int i = 0; i < 3; i++ )

@@ -52,6 +52,17 @@ sealed class PreparedModel
 		public string HairLayer;
 		/// <summary>The NPC's cached FaceGen face map (textures\faces\oblivion.esm\&lt;form&gt;_&lt;part&gt;.dds), a ×2 modulation.</summary>
 		public string FaceTint;
+		/// <summary>
+		/// The NiAlphaProperty's SRCALPHA/ONE blend (fire, falling water, glows); lit by its emissive colour alone (an
+		/// NiVertexColorProperty lighting mode of emissive only), vertex colours standing in for that colour (vertex mode 1).
+		/// </summary>
+		public bool Additive, Unlit, EmissiveVertexColors;
+		/// <summary>The NiMaterialProperty's emissive colour (kept for unlit and animated parts only).</summary>
+		public System.Numerics.Vector3 Emissive;
+		/// <summary>Where its texturing or material property is animated: the model and properties (one material each), and their animation.</summary>
+		public string AnimatedKey;
+		public NifScene.TextureAnimation TextureAnimation;
+		public NifScene.MaterialAnimation MaterialAnimation;
 	}
 
 	/// <summary>A tree's leaf cards: one mesh for the tree's leaf texture.</summary>
@@ -67,8 +78,10 @@ sealed class PreparedModel
 	public List<Part> Parts = new();
 	public List<LeafPart> Leaves = new();
 	public NifCollision Collision;
+	/// <summary>Its controllers and particle systems, when it has any that run (placed copies animate; browsing shows it at rest).</summary>
+	public PreparedAnimation Animation;
 	public bool HasCollision => Collision is { IsEmpty: false };
-	public bool IsEmpty => Parts.Count == 0 && Leaves.Count == 0 && !HasCollision;
+	public bool IsEmpty => Parts.Count == 0 && Leaves.Count == 0 && !HasCollision && (Animation is null || Animation.Particles.Count == 0);
 	public bool IsDrawn => Parts.Count > 0 || Leaves.Count > 0;
 }
 
@@ -104,6 +117,8 @@ static class CellObjects
 		_prepared.Clear();
 		_models.Clear();
 		_materials.Clear();
+		AnimatedMaterials.Release();
+		OblivionNifAnimator.Release();
 		lock ( _indexLock )
 		{
 			_baseObjects = null;
@@ -317,6 +332,8 @@ static class CellObjects
 			var prepared = new PreparedModel { Path = path, Collision = model.Collision };
 			foreach ( var part in model.Parts )
 				prepared.Parts.Add( PreparePart( mount, part ) );
+			if ( NifScene.Build( nif ) is { IsAnimated: true } scene )
+				prepared.Animation = PrepareAnimation( mount, path, nif, scene );
 			return prepared;
 		}
 		catch ( Exception e )
@@ -326,7 +343,80 @@ static class CellObjects
 		}
 	}
 
-	internal static PreparedModel.Part PreparePart( OblivionMount mount, NifMeshPart part )
+	/// <summary>
+	/// A model's animated side: its shapes again, split at the nodes that move, the parts whose texturing or material is
+	/// animated given materials of their own, and its particle systems' surfaces (any thread).
+	/// </summary>
+	static PreparedAnimation PrepareAnimation( OblivionMount mount, string path, NifFile nif, NifScene scene )
+	{
+		var animation = new PreparedAnimation { Scene = scene };
+		foreach ( var part in NifModel.Build( nif, null, scene.Pivots ).Parts )
+		{
+			var prepared = PreparePart( mount, part, animated: true );
+			Animate( prepared, path, scene, part );
+			if ( part.Pivot < 0 )
+				animation.Static.Add( prepared );
+			else
+			{
+				if ( !animation.Pivots.TryGetValue( part.Pivot, out var list ) )
+					animation.Pivots[part.Pivot] = list = new();
+				list.Add( prepared );
+			}
+		}
+		foreach ( var system in scene.ParticleSystems )
+		{
+			var surface = new NifMeshPart();
+			NifModel.ApplyProperties( surface, nif.Get<NifBlock>, scene.PropertiesOf( system.Index ), null );
+			var prepared = new PreparedModel.Part();
+			ApplySurface( mount, surface, prepared, animated: true );
+			// particles are never cut out for writing depth: blended, they're drawn blended
+			prepared.AlphaTest = surface.AlphaTest;
+			prepared.AlphaBlend = surface.AlphaBlend && !prepared.Additive;
+			prepared.TwoSided = true;
+			Animate( prepared, path, scene, surface );
+			animation.Particles.Add( (system, prepared) );
+		}
+		return animation;
+	}
+
+	static void Animate( PreparedModel.Part prepared, string path, NifScene scene, NifMeshPart part )
+	{
+		prepared.TextureAnimation = scene.Textures.FirstOrDefault( t => t.Property == part.TexturingProperty );
+		prepared.MaterialAnimation = scene.Materials.FirstOrDefault( m => m.Property == part.MaterialProperty );
+		if ( prepared.TextureAnimation is not null || prepared.MaterialAnimation is not null )
+			prepared.AnimatedKey = $"{path}|{prepared.TextureAnimation?.Property}|{prepared.MaterialAnimation?.Property}";
+	}
+
+	/// <summary>A part's surface from its NIF properties: texture and normal map, vertex colours, blending and lighting.</summary>
+	static void ApplySurface( OblivionMount mount, NifMeshPart part, PreparedModel.Part prepared, bool animated )
+	{
+		string normalMap = null;
+		if ( part.Texture is { } texture && texture.EndsWith( ".dds", StringComparison.Ordinal ) )
+		{
+			var candidate = texture[..^4] + "_n.dds";
+			if ( mount.Archives.TryGet( candidate, out _ ) )
+				normalMap = candidate;
+		}
+		prepared.Texture = part.Texture is { } t && mount.Archives.TryGet( t, out _ ) ? t : null;
+		prepared.NormalMap = normalMap;
+		prepared.VertexColors = part.VertexColors && part.Colors?.Length == part.Positions?.Length;
+		// A blended part that writes depth (Gamebryo's default, the thatch eaves' stacked layers) can't be drawn so in
+		// s&box, whose translucent surfaces never write depth: draw it as a cutout at the engine's default cutoff instead.
+		// An additive part needs no depth order, so it stays blended.
+		prepared.Additive = part.Additive;
+		prepared.AlphaTest = part.AlphaTest || (part.AlphaBlend && part.DepthWrite && !part.Additive);
+		prepared.AlphaBlend = part.AlphaBlend && !part.AlphaTest && !part.DepthWrite && !part.Additive;
+		prepared.AlphaReference = part.AlphaTest ? part.AlphaThreshold / 255f : 0.5f;
+		prepared.Alpha = part.Alpha;
+		prepared.TwoSided = part.TwoSided;
+		prepared.Unlit = part.LightingMode == 0;
+		// The emissive colour is honoured where the part is unlit or animated (the static world keeps its look)
+		bool emissive = prepared.Unlit || animated;
+		prepared.Emissive = emissive ? part.Emissive : default;
+		prepared.EmissiveVertexColors = emissive && part.VertexMode == 1 && part.Colors?.Length > 0;
+	}
+
+	internal static PreparedModel.Part PreparePart( OblivionMount mount, NifMeshPart part, bool animated = false )
 	{
 		int count = part.Positions.Length;
 		var tangents = Tangents( part );
@@ -345,30 +435,14 @@ static class CellObjects
 			};
 		}
 
-		string normalMap = null;
-		if ( part.Texture is { } texture && texture.EndsWith( ".dds", StringComparison.Ordinal ) )
-		{
-			var candidate = texture[..^4] + "_n.dds";
-			if ( mount.Archives.TryGet( candidate, out _ ) )
-				normalMap = candidate;
-		}
-
-		return new PreparedModel.Part
+		var prepared = new PreparedModel.Part
 		{
 			Vertices = vertices,
 			Indices = part.Indices,
 			Bounds = BBox.FromPoints( vertices.Select( v => v.Position ) ),
-			Texture = part.Texture is { } t && mount.Archives.TryGet( t, out _ ) ? t : null,
-			NormalMap = normalMap,
-			VertexColors = part.VertexColors && colors,
-			// A blended part that writes depth (Gamebryo's default, the thatch eaves' stacked layers) can't be drawn so in
-			// s&box, whose translucent surfaces never write depth: draw it as a cutout at the engine's default cutoff instead
-			AlphaTest = part.AlphaTest || (part.AlphaBlend && part.DepthWrite),
-			AlphaBlend = part.AlphaBlend && !part.AlphaTest && !part.DepthWrite,
-			AlphaReference = part.AlphaTest ? part.AlphaThreshold / 255f : 0.5f,
-			Alpha = part.Alpha,
-			TwoSided = part.TwoSided,
 		};
+		ApplySurface( mount, part, prepared, animated );
+		return prepared;
 	}
 
 	static byte Byte( float v ) => (byte)Math.Clamp( (int)MathF.Round( v * 255 ), 0, 255 );
@@ -414,8 +488,8 @@ static class CellObjects
 	/// <summary>Places one prepared reference under its cell (main thread).</summary>
 	public static GameObject Spawn( OblivionMount mount, PlacedReference reference, BaseObject baseObject, PreparedModel prepared, GameObject cell )
 	{
-		var model = GetModel( mount, prepared );
-		if ( model is null )
+		var model = prepared.Animation is null ? GetModel( mount, prepared ) : null;
+		if ( model is null && prepared.Animation is null )
 			return null;
 
 		var go = new GameObject( cell, true, baseObject.EditorId ?? baseObject.FormId.ToString( "X8" ) );
@@ -423,6 +497,26 @@ static class CellObjects
 		go.Tags.Add( ObjectTag );
 		var q = new NifModel.Transform( NVector3.Zero, PlacedReference.Orientation( reference.Angles ), 1 ).Rotation;
 		go.WorldTransform = new Transform( OblivionUnits.ToSbox( reference.Position ), new Rotation( q.X, q.Y, q.Z, q.W ), reference.Scale );
+
+		if ( prepared.Animation is { } animation )
+		{
+			// the parts that never move in one shared model (with the collision), the rest hung under the animator
+			if ( animation.Static.Count > 0 || prepared.HasCollision )
+			{
+				var still = GetPartsModel( mount, prepared.Path + "#static", animation.Static, prepared.Collision );
+				if ( animation.Static.Count > 0 )
+					go.AddComponent<ModelRenderer>().Model = still;
+				if ( prepared.HasCollision )
+				{
+					var stillCollider = go.AddComponent<ModelCollider>();
+					stillCollider.Model = still;
+					stillCollider.Static = true;
+				}
+			}
+			var animator = AddHidden<OblivionNifAnimator>( go );
+			animator.Setup( mount, prepared, ( key, parts ) => GetPartsModel( mount, key, parts, null ), part => GetMaterial( mount, part, particle: true ), (int)reference.FormId );
+			return go;
+		}
 
 		if ( prepared.IsDrawn )
 			go.AddComponent<ModelRenderer>().Model = model;
@@ -433,6 +527,37 @@ static class CellObjects
 			collider.Static = true;
 		}
 		return go;
+	}
+
+	/// <summary>A component of the mount's own, added hidden and never saved (its type isn't in the TypeLibrary).</summary>
+	static T AddHidden<T>( GameObject go ) where T : Component, new()
+	{
+		var deserializing = (go.Flags & GameObjectFlags.Deserializing) != 0;
+		go.Flags |= GameObjectFlags.Deserializing;
+		T component;
+		try
+		{
+			component = go.Components.Create<T>( false );
+		}
+		finally
+		{
+			if ( !deserializing )
+				go.Flags &= ~GameObjectFlags.Deserializing;
+		}
+		component.Flags |= ComponentFlags.Hidden | ComponentFlags.NotSaved | ComponentFlags.NotNetworked;
+		component.Enabled = true;
+		return component;
+	}
+
+	/// <summary>A shared model of some of a prepared model's parts (and collision), built once per key (main thread).</summary>
+	static Model GetPartsModel( OblivionMount mount, string key, List<PreparedModel.Part> parts, NifCollision collision )
+	{
+		if ( _models.TryGetValue( key, out var existing ) )
+			return existing;
+		var subset = new PreparedModel { Path = key, Parts = parts, Collision = collision };
+		var model = BuildModel( mount, subset, $"oblivion/{key.Replace( '\\', '/' ).Replace( '#', '_' )}.vmdl" );
+		_models[key] = model;
+		return model;
 	}
 
 	/// <summary>Tag on every distant object.</summary>
@@ -543,15 +668,17 @@ static class CellObjects
 	}
 
 	/// <summary>A part's material: object.shader, or for a skinned part actor.shader (the engine's vertex path, which skins).</summary>
-	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part, bool skinned = false )
+	internal static Material GetMaterial( OblivionMount mount, PreparedModel.Part part, bool skinned = false, bool particle = false )
 	{
 		ThreadCheck.MainOnly( "GetMaterial" );
-		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}|{skinned}|{part.HairTint}|{part.HairLayer}|{part.FaceTint}";
+		var key = $"{part.Texture}|{part.NormalMap}|{part.VertexColors}|{part.AlphaTest}:{part.AlphaReference:F3}|{part.AlphaBlend}:{part.Alpha:F3}|{part.TwoSided}|{skinned}|{part.HairTint}|{part.HairLayer}|{part.FaceTint}"
+			+ $"|{part.Additive}|{part.Unlit}|{part.EmissiveVertexColors}|{part.Emissive}|{particle}|{part.AnimatedKey}";
 		if ( _materials.TryGetValue( key, out var existing ) )
 			return existing;
 
-		var material = Material.Create( $"oblivion/{(skinned ? "actor" : "object")}/{_materials.Count}_{System.IO.Path.GetFileNameWithoutExtension( part.Texture ?? "none" )}",
-			skinned ? "shaders/oblivion/actor.shader" : "shaders/oblivion/object.shader" );
+		string kind = skinned ? "actor" : particle ? "particle" : "object";
+		var material = Material.Create( $"oblivion/{kind}/{_materials.Count}_{System.IO.Path.GetFileNameWithoutExtension( part.Texture ?? "none" )}",
+			$"shaders/oblivion/{kind}.shader" );
 		if ( part.Texture is { } texture && mount.GetTexture( texture ) is { } color )
 			material.Set( "Color", color );
 		else
@@ -582,7 +709,16 @@ static class CellObjects
 		material.SetFeature( "F_ALPHA_TEST", part.AlphaTest ? 1 : 0 );
 		material.SetFeature( "F_TRANSLUCENT", part.AlphaBlend ? 1 : 0 );
 		material.SetFeature( "F_RENDER_BACKFACES", part.TwoSided ? 1 : 0 );
+		if ( !skinned )
+		{
+			material.SetFeature( "F_ADDITIVE", part.Additive ? 1 : 0 );
+			material.Set( "Unlit", part.Unlit );
+			material.Set( "EmissiveVertexColors", part.EmissiveVertexColors );
+			material.Set( "Emissive", new Vector3( part.Emissive.X, part.Emissive.Y, part.Emissive.Z ) );
+		}
 		_materials[key] = material;
+		if ( part.AnimatedKey is not null && !skinned )
+			AnimatedMaterials.Register( mount, material, part.TextureAnimation, part.MaterialAnimation );
 		return material;
 	}
 }
