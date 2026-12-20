@@ -342,6 +342,21 @@ public sealed class NifScene
 			_pivots.Add( index );
 	}
 
+	/// <summary>The properties in force on an object: its own over its ancestors', by type.</summary>
+	public Dictionary<string, NifProperty> PropertiesOf( int index )
+	{
+		var chain = new List<int>();
+		for ( int at = index; at >= 0 && chain.Count < 128; at = _parents.GetValueOrDefault( at, -1 ) )
+			chain.Add( at );
+		var properties = new Dictionary<string, NifProperty>();
+		for ( int i = chain.Count - 1; i >= 0; i-- )
+			if ( _objects.TryGetValue( chain[i], out var obj ) )
+				foreach ( int p in obj.Properties )
+					if ( File.Get<NifProperty>( p ) is { } property )
+						properties[property.Type] = property;
+		return properties;
+	}
+
 	/// <summary>The camera, in the model's root space (game units): position and its forward, up and right directions.</summary>
 	public readonly record struct Camera( Vector3 Position, Vector3 Forward, Vector3 Up, Vector3 Right );
 

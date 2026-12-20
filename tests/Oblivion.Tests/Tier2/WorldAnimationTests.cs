@@ -86,6 +86,11 @@ public class WorldAnimationTests( ITestOutputHelper output )
 		var system = scene.ParticleSystems.First( p => p.Name == "FireParticles01" );
 		var sim = new NifParticleSimulation( scene, system, 1 );
 		Assert.True( sim.Runs );
+		// drawn additively, textured
+		var surface = new NifMeshPart();
+		NifModel.ApplyProperties( surface, nif.Get<NifBlock>, scene.PropertiesOf( system.Index ), null );
+		Assert.True( surface.Additive );
+		Assert.NotNull( surface.Texture );
 		for ( int frame = 0; frame < 300; frame++ )
 		{
 			float t = 100 + frame / 60f;

@@ -315,15 +315,35 @@ public sealed class NifModel
 			&& skinData.Bones.Length == skin.Bones.Length && skin.Bones.Length is > 0 and <= 255 )
 			Skin( part, blocks, skin, skinData, data );
 
+		ApplyProperties( part, blocks.GetValueOrDefault, properties, data );
+
+		// A mirroring transform turns the triangles inside out: flip their winding back
+		if ( world.Determinant < 0 )
+		{
+			var flipped = (int[])part.Indices.Clone();
+			for ( int i = 0; i + 2 < flipped.Length; i += 3 )
+				(flipped[i + 1], flipped[i + 2]) = (flipped[i + 2], flipped[i + 1]);
+			part.Indices = flipped;
+		}
+		Parts.Add( part );
+	}
+
+	/// <summary>
+	/// Sets a part's surface from the properties in force on it (texturing, material, vertex colour, alpha, z-buffer,
+	/// stencil); with no geometry (a particle system's) only the surface.
+	/// </summary>
+	public static void ApplyProperties( NifMeshPart part, Func<int, NifBlock> get, IReadOnlyDictionary<string, NifProperty> properties, NifGeometryData data )
+	{
 		if ( properties.GetValueOrDefault( "NiTexturingProperty" ) is NifTexturing texturing )
 		{
 			part.TexturingProperty = texturing.Index;
-			if ( texturing.BaseUvSet < data.UvSets.Length )
+			if ( data is not null && texturing.BaseUvSet < data.UvSets.Length )
 				part.Uvs = data.UvSets[texturing.BaseUvSet];
-			if ( blocks.TryGetValue( texturing.BaseSource, out var s ) && s is NifSourceTexture source )
+			if ( get( texturing.BaseSource ) is NifSourceTexture source )
 				part.Texture = TexturePath( source.FileName );
 		}
-		part.Uvs ??= data.UvSets.Length > 0 ? data.UvSets[0] : new Vector2[data.Vertices.Length];
+		if ( data is not null )
+			part.Uvs ??= data.UvSets.Length > 0 ? data.UvSets[0] : new Vector2[data.Vertices.Length];
 
 		if ( properties.GetValueOrDefault( "NiMaterialProperty" ) is NifMaterial material )
 		{
@@ -352,15 +372,6 @@ public sealed class NifModel
 		if ( properties.GetValueOrDefault( "NiStencilProperty" ) is NifStencil stencil )
 			part.TwoSided = stencil.TwoSided;
 
-		// A mirroring transform turns the triangles inside out: flip their winding back
-		if ( world.Determinant < 0 )
-		{
-			var flipped = (int[])part.Indices.Clone();
-			for ( int i = 0; i + 2 < flipped.Length; i += 3 )
-				(flipped[i + 1], flipped[i + 2]) = (flipped[i + 2], flipped[i + 1]);
-			part.Indices = flipped;
-		}
-		Parts.Add( part );
 	}
 
 	/// <summary>The archive path of a texture a NIF names: lower case, backslashes, under <c>textures\</c>.</summary>

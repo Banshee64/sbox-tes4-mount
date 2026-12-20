@@ -108,11 +108,11 @@ public sealed class NifPoint3Interpolator : NifBlock
 
 /// <summary>
 /// NiPathInterpolator: moves along a position-key path at the pace its percent keys give (fraction of the path's length
-/// over time), optionally turning to follow it (flag 2 CONSTANT_VELOCITY... see <see cref="NifPathInterpolator.Flags"/>).
+/// over time), optionally turning to follow it (see <see cref="NifPathTrack"/>).
 /// </summary>
 public sealed class NifPathInterpolator : NifBlock
 {
-	/// <summary>Bit 0 curve type open, bit 1 allow flip, bit 2 bank, bit 3 constant velocity, bit 4 follow (NiPathController's flags).</summary>
+	/// <summary>0x2 open curve, 0x4 allow flip, 0x8 bank, 0x10 constant velocity, 0x20 follow, 0x40 flip.</summary>
 	public ushort Flags { get; internal set; }
 	public int BankDirection { get; internal set; } = 1;
 	public float MaxBankAngle { get; internal set; }

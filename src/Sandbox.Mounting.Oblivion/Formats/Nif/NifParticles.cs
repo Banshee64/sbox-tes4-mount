@@ -101,14 +101,20 @@ public sealed class NifParticleSimulation
 	/// A rough reach of the system from its node (game units, in its frame): emitter extent plus how far its fastest, longest-
 	/// lived particle can travel under its forces, plus its largest radius.
 	/// </summary>
-	public float Reach()
+	public float Reach( IReadOnlyDictionary<int, NifXform> worlds = null )
 	{
 		if ( _emitter is null ) return 64;
+		float offset = 0;
+		if ( worlds is not null && _emitter is NifPSysVolumeEmitter { EmitterObject: >= 0 } emitterNode )
+		{
+			_worlds = worlds;
+			offset = ToFrame( emitterNode.EmitterObject ).Translation.Length();
+		}
 		float life = _emitter.LifeSpan + MathF.Abs( _emitter.LifeSpanVariation ) * 0.5f;
 		float speed = MathF.Abs( _emitter.Speed ) + MathF.Abs( _emitter.SpeedVariation ) * 0.5f;
 		float force = _modifiers.OfType<NifPSysGravityModifier>().Sum( g => MathF.Abs( g.Strength ) * 1.6f + MathF.Abs( g.Turbulence ) * 500 * g.TurbulenceScale );
 		float extent = _emitter is NifPSysVolumeEmitter v ? MathF.Max( MathF.Max( v.Width, v.Height ), MathF.Max( v.Depth, v.Radius ) ) : 0;
-		return extent + speed * life + 0.5f * force * life * life + _emitter.InitialRadius + MathF.Abs( _emitter.RadiusVariation );
+		return offset + extent + speed * life + 0.5f * force * life * life + _emitter.InitialRadius + MathF.Abs( _emitter.RadiusVariation );
 	}
 
 	float Unit() => (float)_random.NextDouble();
