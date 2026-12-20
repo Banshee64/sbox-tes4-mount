@@ -128,7 +128,7 @@ public sealed class NifFile
 				ReadAVObject( r, node );
 				node.Children = r.Refs();
 				r.Refs(); // effects
-				if ( type == "NiBillboardNode" ) r.U16(); // billboard mode
+				if ( type == "NiBillboardNode" ) node.BillboardMode = r.Version >= 0x0A010000 ? r.U16() : (node.Flags >> 5) & 3;
 				return node;
 			}
 			case "NiTriStrips":
@@ -158,16 +158,28 @@ public sealed class NifFile
 				var texturing = new NifTexturing { Type = type };
 				ReadObjectNet( r, texturing );
 				if ( r.Version <= 0x0A000102 ) r.U16(); // flags
-				r.U32(); // apply mode
+				texturing.ApplyMode = r.U32();
 				int count = (int)r.U32();
+				texturing.Sources = new int[count];
+				texturing.Transforms = new NifTextureTransform?[count];
+				Array.Fill( texturing.Sources, -1 );
 				for ( int slot = 0; slot < count; slot++ )
 				{
 					if ( r.U8() == 0 ) continue;
 					int source = r.I32();
+					texturing.Sources[slot] = source;
 					uint clamp = r.U32(); r.U32(); // clamp, filter
 					uint uvSet = r.U32();
 					if ( r.Version <= 0x0A040001 ) r.Skip( 4 ); // PS2 L, K
-					if ( r.Version >= 0x0A010000 && r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 ); // texture transform: translation, scale, rotation, method, centre
+					if ( r.Version >= 0x0A010000 && r.U8() != 0 )
+					{
+						var translation = new Vector2( r.F32(), r.F32() );
+						var scale = new Vector2( r.F32(), r.F32() );
+						float rotation = r.F32();
+						uint method = r.U32();
+						var center = new Vector2( r.F32(), r.F32() );
+						texturing.Transforms[slot] = new NifTextureTransform( translation, scale, rotation, method, center );
+					}
 					if ( slot == 5 ) r.Skip( 4 + 4 + 16 ); // bump: luma scale, offset, matrix
 					if ( slot == 0 ) { texturing.BaseSource = source; texturing.BaseUvSet = (int)uvSet; texturing.BaseClamp = clamp; }
 					if ( slot == 2 ) texturing.DarkSource = source;
@@ -335,44 +347,65 @@ public sealed class NifFile
 			// Animation, particles, skinning, lights and constraints: read past, so the blocks after them are reached
 			// (the models are shown at rest). Layouts from nif.xml for Oblivion's versions.
 			case "NiControllerManager":
-				ReadTimeController( r );
-				r.U8(); // cumulative
-				r.Refs(); // sequences
-				r.I32(); // object palette
-				return Skipped( type );
+			{
+				var block = new NifControllerManager { Type = type };
+				ReadTimeController( r, block );
+				block.Cumulative = r.U8() != 0;
+				block.Sequences = r.Refs();
+				block.ObjectPalette = r.I32();
+				return block;
+			}
 			case "NiControllerSequence":
 				return ReadControllerSequence( r, type );
 			case "NiKeyframeController":
+			case "NiTransformController":
 			{
 				// before interpolators (10.1.0.104): the keyframe data is the controller's own
-				ReadInterpController( r );
 				var block = new NifKeyframeController { Type = type };
+				ReadInterpController( r, block );
 				if ( r.Version <= 0x0A010067 ) block.DataRef = r.I32();
 				else block.InterpolatorRef = r.I32();
 				return block;
 			}
-			case "NiTransformController":
 			case "NiAlphaController":
 			case "NiVisController":
-				ReadSingleInterpController( r );
-				return Skipped( type );
+			{
+				var block = new NifInterpController { Type = type };
+				ReadSingleInterpController( r, block );
+				return block;
+			}
 			case "NiMaterialColorController":
-				ReadSingleInterpController( r );
-				r.U16(); // target colour
-				return Skipped( type );
+			{
+				var block = new NifMaterialColorController { Type = type };
+				ReadSingleInterpController( r, block );
+				block.TargetColor = r.U16();
+				return block;
+			}
 			case "NiTextureTransformController":
-				ReadSingleInterpController( r );
-				r.U8(); r.U32(); r.U32(); // shader map, slot, operation
-				return Skipped( type );
+			{
+				var block = new NifTextureTransformController { Type = type };
+				ReadSingleInterpController( r, block );
+				block.ShaderMap = r.U8() != 0;
+				block.Slot = r.U32();
+				block.Operation = r.U32();
+				return block;
+			}
 			case "NiFlipController":
-				ReadSingleInterpController( r );
-				r.U32(); // slot
-				r.Refs(); // sources
-				return Skipped( type );
+			{
+				var block = new NifFlipController { Type = type };
+				ReadSingleInterpController( r, block );
+				block.Slot = r.U32();
+				block.Sources = r.Refs();
+				return block;
+			}
 			case "NiMultiTargetTransformController":
-				ReadInterpController( r );
-				r.Skip( 4 * r.U16() );
-				return Skipped( type );
+			{
+				var block = new NifMultiTargetTransformController { Type = type };
+				ReadInterpController( r, block );
+				block.Targets = new int[r.U16()];
+				for ( int i = 0; i < block.Targets.Length; i++ ) block.Targets[i] = r.I32();
+				return block;
+			}
 			case "NiGeomMorpherController":
 				ReadInterpController( r );
 				r.U16(); // flags
@@ -467,11 +500,19 @@ public sealed class NifFile
 				block.DataRef = r.I32();
 				return block;
 			}
-			case "NiFloatInterpolator": r.F32(); r.I32(); return Skipped( type );
+			case "NiFloatInterpolator":
+				return new NifFloatInterpolator { Type = type, Value = r.F32(), DataRef = r.I32() };
 			case "NiBoolInterpolator":
-			case "NiBoolTimelineInterpolator": r.U8(); r.I32(); return Skipped( type );
-			case "NiPoint3Interpolator": r.Skip( 12 ); r.I32(); return Skipped( type );
-			case "NiPathInterpolator": r.Skip( 2 + 4 + 4 + 4 + 2 + 4 + 4 ); return Skipped( type );
+			case "NiBoolTimelineInterpolator":
+				return new NifBoolInterpolator { Type = type, Value = r.U8(), DataRef = r.I32() };
+			case "NiPoint3Interpolator":
+				return new NifPoint3Interpolator { Type = type, Value = r.Vec3(), DataRef = r.I32() };
+			case "NiPathInterpolator":
+				return new NifPathInterpolator
+				{
+					Type = type, Flags = r.U16(), BankDirection = r.I32(), MaxBankAngle = r.F32(), Smoothing = r.F32(),
+					FollowAxis = (short)r.U16(), PathDataRef = r.I32(), PercentDataRef = r.I32(),
+				};
 			case "NiBlendTransformInterpolator":
 			case "NiBlendFloatInterpolator":
 			case "NiBlendPoint3Interpolator":
@@ -520,11 +561,17 @@ public sealed class NifFile
 				block.ScaleKeys = ReadFloatKeys( r );
 				return block;
 			}
-			case "NiFloatData": ReadKeyGroup( r, 4 ); return Skipped( type );
-			case "NiPosData": ReadKeyGroup( r, 12 ); return Skipped( type );
-			case "NiColorData": ReadKeyGroup( r, 16 ); return Skipped( type );
-			case "NiBoolData": ReadKeyGroup( r, 1 ); return Skipped( type );
-			case "NiVisData": r.Skip( 5 * (int)r.U32() ); return Skipped( type );
+			case "NiFloatData": return new NifFloatData { Type = type, Keys = ReadFloatKeys( r ) };
+			case "NiPosData": return new NifPosData { Type = type, Keys = ReadVectorKeys( r ) };
+			case "NiColorData": return new NifColorData { Type = type, Keys = ReadKeys( r, r.Vec4 ) };
+			case "NiBoolData": return new NifBoolData { Type = type, Keys = ReadKeys( r, r.U8 ) };
+			case "NiVisData":
+			{
+				// keys without a key type: always step
+				var keys = new NifKeys<byte> { Kind = 5, Keys = new NifKey<byte>[r.U32()] };
+				for ( int i = 0; i < keys.Keys.Length; i++ ) keys.Keys[i] = new NifKey<byte> { Time = r.F32(), Value = r.U8() };
+				return new NifBoolData { Type = type, Keys = keys };
+			}
 			case "NiStringPalette":
 			{
 				var block = new NifStringPalette { Type = type };
@@ -543,26 +590,33 @@ public sealed class NifFile
 			case "NiParticleSystem":
 			case "NiMeshParticleSystem":
 			{
-				var particles = new NifAVObject { Type = type };
+				var particles = new NifParticleSystem { Type = type };
 				ReadAVObject( r, particles );
-				r.I32(); r.I32(); // data, skin instance
+				particles.DataRef = r.I32();
+				r.I32(); // skin instance
 				if ( r.U8() != 0 ) { r.String(); r.I32(); } // shader
-				r.U8(); // world space
-				r.Refs(); // modifiers
+				particles.WorldSpace = r.U8() != 0;
+				particles.Modifiers = r.Refs();
 				return particles;
 			}
 			case "NiPSysData":
 			case "NiMeshPSysData":
-				ReadParticleData( r, type );
-				return Skipped( type );
+				return ReadParticleData( r, type );
 			case "NiPSysUpdateCtlr":
-				ReadTimeController( r );
-				return Skipped( type );
+			case "NiPSysResetOnLoopCtlr":
+			{
+				var block = new NifTimeController { Type = type };
+				ReadTimeController( r, block );
+				return block;
+			}
 			case "NiPSysEmitterCtlr":
-				ReadSingleInterpController( r );
-				r.String(); // modifier name
-				r.I32(); // visibility interpolator
-				return Skipped( type );
+			{
+				var block = new NifPSysEmitterController { Type = type };
+				ReadSingleInterpController( r, block );
+				block.ModifierName = r.String();
+				block.VisibilityInterpolatorRef = r.I32();
+				return block;
+			}
 			case "NiPSysModifierActiveCtlr":
 			case "NiPSysGravityStrengthCtlr":
 			case "NiPSysEmitterInitialRadiusCtlr":
@@ -576,73 +630,138 @@ public sealed class NifFile
 			case "NiPSysInitialRotSpeedVarCtlr":
 			case "NiPSysInitialRotAngleCtlr":
 			case "NiPSysInitialRotAngleVarCtlr":
-				ReadSingleInterpController( r );
-				r.String(); // modifier name
-				return Skipped( type );
+			{
+				var block = new NifPSysModifierController { Type = type };
+				ReadSingleInterpController( r, block );
+				block.ModifierName = r.String();
+				return block;
+			}
 			case "NiPSysPositionModifier":
-				ReadModifier( r );
-				return Skipped( type );
+			{
+				var block = new NifPSysModifier { Type = type };
+				ReadModifier( r, block );
+				return block;
+			}
 			case "NiPSysColorModifier":
+			{
+				var block = new NifPSysColorModifier { Type = type };
+				ReadModifier( r, block );
+				block.DataRef = r.I32();
+				return block;
+			}
 			case "NiPSysColliderManager":
-				ReadModifier( r );
-				r.I32();
-				return Skipped( type );
+			{
+				var block = new NifPSysColliderManager { Type = type };
+				ReadModifier( r, block );
+				block.Collider = r.I32();
+				return block;
+			}
 			case "NiPSysAgeDeathModifier":
-				ReadModifier( r );
-				r.U8(); r.I32();
-				return Skipped( type );
+			{
+				var block = new NifPSysAgeDeathModifier { Type = type };
+				ReadModifier( r, block );
+				block.SpawnOnDeath = r.U8() != 0;
+				block.SpawnModifier = r.I32();
+				return block;
+			}
 			case "NiPSysBoundUpdateModifier":
-				ReadModifier( r );
-				r.U16();
-				return Skipped( type );
+			{
+				var block = new NifPSysModifier { Type = type };
+				ReadModifier( r, block );
+				r.U16(); // update skip
+				return block;
+			}
 			case "NiPSysSpawnModifier":
-				ReadModifier( r );
-				r.Skip( 2 + 4 + 2 + 2 + 4 * 4 );
+			{
+				var block = new NifPSysSpawnModifier { Type = type };
+				ReadModifier( r, block );
+				block.Generations = r.U16(); block.Percentage = r.F32();
+				block.MinCount = r.U16(); block.MaxCount = r.U16();
+				block.SpeedVariation = r.F32(); block.DirectionVariation = r.F32();
+				block.LifeSpan = r.F32(); block.LifeSpanVariation = r.F32();
 				if ( r.Version >= 0x0A020001 && r.Version <= 0x0A040001 ) r.F32();
-				return Skipped( type );
+				return block;
+			}
 			case "NiPSysGravityModifier":
-				ReadModifier( r );
-				r.Skip( 4 + 12 + 4 + 4 + 4 + 4 + 4 ); // object, axis, decay, strength, force type, turbulence, scale
-				if ( r.BsVersion > 16 ) r.U8();
-				return Skipped( type );
+			{
+				var block = new NifPSysGravityModifier { Type = type };
+				ReadModifier( r, block );
+				block.GravityObject = r.I32(); block.Axis = r.Vec3(); block.Decay = r.F32(); block.Strength = r.F32();
+				block.ForceType = r.U32(); block.Turbulence = r.F32(); block.TurbulenceScale = r.F32();
+				if ( r.BsVersion > 16 ) r.U8(); // world aligned
+				return block;
+			}
 			case "NiPSysGrowFadeModifier":
-				ReadModifier( r );
-				r.Skip( 4 + 2 + 4 + 2 );
-				return Skipped( type );
+			{
+				var block = new NifPSysGrowFadeModifier { Type = type };
+				ReadModifier( r, block );
+				block.GrowTime = r.F32(); block.GrowGeneration = r.U16();
+				block.FadeTime = r.F32(); block.FadeGeneration = r.U16();
+				return block;
+			}
 			case "NiPSysRotationModifier":
-				ReadModifier( r );
-				r.F32();
-				if ( r.Version >= 0x14000002 ) r.Skip( 4 + 4 + 4 + 1 ); // speed variation, angle, angle variation, random sign
-				r.U8(); r.Skip( 12 ); // random axis, axis
-				return Skipped( type );
+			{
+				var block = new NifPSysRotationModifier { Type = type };
+				ReadModifier( r, block );
+				block.Speed = r.F32();
+				if ( r.Version >= 0x14000002 )
+				{
+					block.SpeedVariation = r.F32(); block.Angle = r.F32(); block.AngleVariation = r.F32();
+					block.RandomSpeedSign = r.U8() != 0;
+				}
+				block.RandomAxis = r.U8() != 0;
+				block.Axis = r.Vec3();
+				return block;
+			}
 			case "NiPSysDragModifier":
-				ReadModifier( r );
-				r.Skip( 4 + 12 + 4 + 4 + 4 );
-				return Skipped( type );
+			{
+				var block = new NifPSysDragModifier { Type = type };
+				ReadModifier( r, block );
+				block.DragObject = r.I32(); block.Axis = r.Vec3(); block.Percentage = r.F32();
+				block.Range = r.F32(); block.RangeFalloff = r.F32();
+				return block;
+			}
 			case "BSParentVelocityModifier":
-				ReadModifier( r );
-				r.F32();
-				return Skipped( type );
+			{
+				var block = new NifPSysParentVelocityModifier { Type = type };
+				ReadModifier( r, block );
+				block.Damping = r.F32();
+				return block;
+			}
 			case "NiPSysBoxEmitter":
-				ReadEmitter( r ); r.I32(); r.Skip( 12 );
-				return Skipped( type );
 			case "NiPSysCylinderEmitter":
-				ReadEmitter( r ); r.I32(); r.Skip( 8 );
-				return Skipped( type );
 			case "NiPSysSphereEmitter":
-				ReadEmitter( r ); r.I32(); r.F32();
-				return Skipped( type );
+			{
+				var block = new NifPSysVolumeEmitter { Type = type };
+				ReadEmitter( r, block );
+				block.EmitterObject = r.I32();
+				switch ( type )
+				{
+					case "NiPSysBoxEmitter": block.Kind = 0; block.Width = r.F32(); block.Height = r.F32(); block.Depth = r.F32(); break;
+					case "NiPSysCylinderEmitter": block.Kind = 1; block.Radius = r.F32(); block.Height = r.F32(); break;
+					default: block.Kind = 2; block.Radius = r.F32(); break;
+				}
+				return block;
+			}
 			case "NiPSysMeshEmitter":
-				ReadEmitter( r );
-				r.Refs();
-				r.Skip( 4 + 4 + 12 );
-				return Skipped( type );
+			{
+				var block = new NifPSysMeshEmitter { Type = type };
+				ReadEmitter( r, block );
+				block.Meshes = r.Refs();
+				block.VelocityType = r.U32(); block.EmissionType = r.U32(); block.EmissionAxis = r.Vec3();
+				return block;
+			}
 			case "NiPSysPlanarCollider":
-				r.Skip( 22 + 4 + 4 + 12 + 12 );
-				return Skipped( type );
 			case "NiPSysSphericalCollider":
-				r.Skip( 22 + 4 );
-				return Skipped( type );
+			{
+				var block = new NifPSysCollider { Type = type, Spherical = type == "NiPSysSphericalCollider" };
+				block.Bounce = r.F32(); block.SpawnOnCollide = r.U8() != 0; block.DieOnCollide = r.U8() != 0;
+				block.SpawnModifier = r.I32(); r.I32(); // parent
+				block.Next = r.I32(); block.ColliderObject = r.I32();
+				if ( block.Spherical ) block.Radius = r.F32();
+				else { block.Width = r.F32(); block.Height = r.F32(); block.XAxis = r.Vec3(); block.YAxis = r.Vec3(); }
+				return block;
+			}
 
 			case "NiSkinInstance":
 			{
@@ -855,18 +974,45 @@ public sealed class NifFile
 
 	static NifBlock Skipped( string type ) => new() { Type = type };
 
-	static void ReadTimeController( Reader r ) => r.Skip( 4 + 2 + 16 + 4 ); // next, flags, frequency, phase, start, stop, target
-
-	static void ReadInterpController( Reader r )
+	static void ReadTimeController( Reader r, NifTimeController block = null )
 	{
-		ReadTimeController( r );
+		block ??= new NifTimeController();
+		block.Next = r.I32();
+		block.ControllerFlags = r.U16();
+		block.Frequency = r.F32();
+		block.Phase = r.F32();
+		block.Start = r.F32();
+		block.Stop = r.F32();
+		block.Target = r.I32();
+	}
+
+	static void ReadInterpController( Reader r, NifTimeController block = null )
+	{
+		ReadTimeController( r, block );
 		if ( r.Version >= 0x0A010068 && r.Version <= 0x0A01006C ) r.U8(); // manager controlled
 	}
 
-	static void ReadSingleInterpController( Reader r )
+	static void ReadSingleInterpController( Reader r, NifInterpController block = null )
 	{
-		ReadInterpController( r );
-		r.I32(); // interpolator
+		ReadInterpController( r, block );
+		int interpolator = r.I32();
+		if ( block is not null ) block.InterpolatorRef = interpolator;
+	}
+
+	static NifKeys<T> ReadKeys<T>( Reader r, Func<T> value )
+	{
+		int count = (int)r.U32();
+		if ( count == 0 ) return NifKeys<T>.Empty;
+		uint kind = r.U32();
+		var keys = new NifKeys<T> { Kind = kind, Keys = new NifKey<T>[count] };
+		for ( int i = 0; i < count; i++ )
+		{
+			var key = new NifKey<T> { Time = r.F32(), Value = value() };
+			if ( kind == 2 ) { key.Forward = value(); key.Backward = value(); }
+			else if ( kind == 3 ) key.Tbc = r.Vec3();
+			keys.Keys[i] = key;
+		}
+		return keys;
 	}
 
 	/// <summary>NiSkinData's transform: a 3×3 rotation (row-major), translation and uniform scale.</summary>
@@ -908,14 +1054,6 @@ public sealed class NifFile
 			keys.Keys[i] = key;
 		}
 		return keys;
-	}
-
-	static void ReadKeyGroup( Reader r, int valueSize )
-	{
-		int keys = (int)r.U32();
-		if ( keys == 0 ) return;
-		uint kind = r.U32();
-		r.Skip( keys * (4 + valueSize * (kind == 2 ? 3 : 1) + (kind == 3 ? 12 : 0)) );
 	}
 
 	/// <summary>bhkConstraintCInfo: the two entities (A carries the constraint, usually the child body) and the priority.</summary>
@@ -986,36 +1124,45 @@ public sealed class NifFile
 		return sequence;
 	}
 
-	static void ReadModifier( Reader r )
+	static void ReadModifier( Reader r, NifPSysModifier block )
 	{
-		r.String(); r.U32(); r.I32(); r.U8(); // name, order, target, active
+		block.Name = r.String();
+		block.Order = r.U32();
+		block.Target = r.I32();
+		block.Active = r.U8() != 0;
 	}
 
-	static void ReadEmitter( Reader r )
+	static void ReadEmitter( Reader r, NifPSysEmitter block )
 	{
-		ReadModifier( r );
-		r.Skip( 6 * 4 + 16 + 4 ); // speed, declination, planar angle (and variations), colour, radius
-		if ( r.Version >= 0x0A040001 ) r.F32(); // radius variation
-		r.Skip( 8 ); // life span, variation
+		ReadModifier( r, block );
+		block.Speed = r.F32(); block.SpeedVariation = r.F32();
+		block.Declination = r.F32(); block.DeclinationVariation = r.F32();
+		block.PlanarAngle = r.F32(); block.PlanarAngleVariation = r.F32();
+		block.InitialColor = r.Vec4();
+		block.InitialRadius = r.F32();
+		if ( r.Version >= 0x0A040001 ) block.RadiusVariation = r.F32();
+		block.LifeSpan = r.F32(); block.LifeSpanVariation = r.F32();
 	}
 
-	static void ReadParticleData( Reader r, string type )
+	static NifPSysData ReadParticleData( Reader r, string type )
 	{
 		var data = ReadGeometryBase( r, type );
 		int n = data.Vertices.Length > 0 ? data.Vertices.Length : data.VertexCount;
+		var block = new NifPSysData { Type = type, MaxParticles = n, HasColors = data.Colors.Length > 0 };
 		if ( r.U8() != 0 ) r.Skip( 4 * n ); // radii
 		r.U16(); // active
-		if ( r.U8() != 0 ) r.Skip( 4 * n ); // sizes
+		if ( block.HasSizes = r.U8() != 0 ) r.Skip( 4 * n ); // sizes
 		if ( r.U8() != 0 ) r.Skip( 16 * n ); // rotations
 		if ( r.Version >= 0x14000004 )
 		{
-			if ( r.U8() != 0 ) r.Skip( 4 * n ); // rotation angles
+			if ( block.HasRotationAngles = r.U8() != 0 ) r.Skip( 4 * n ); // rotation angles
 			if ( r.U8() != 0 ) r.Skip( 12 * n ); // rotation axes
 		}
 		r.Skip( n * (r.Version <= 0x0A040001 ? 40 : 28) ); // particle info
-		if ( r.Version >= 0x14000002 && r.U8() != 0 ) r.Skip( 4 * n ); // rotation speeds
+		if ( r.Version >= 0x14000002 && (block.HasRotationSpeeds = r.U8() != 0) ) r.Skip( 4 * n ); // rotation speeds
 		r.U16(); r.U16(); // added particles, base
 		if ( type == "NiMeshPSysData" ) throw new NotSupportedException( type );
+		return block;
 	}
 
 	/// <summary>bhkWorldObject: the shape, the Havok filter (layer in the low byte) and its creation info.</summary>
@@ -1030,7 +1177,7 @@ public sealed class NifFile
 	{
 		block.Name = r.String();
 		block.ExtraData = r.Refs();
-		r.I32(); // controller
+		block.Controller = r.I32();
 	}
 
 	static void ReadAVObject( Reader r, NifAVObject block )
@@ -1151,6 +1298,8 @@ public class NifBlock
 	public int Index { get; internal set; }
 	public string Type { get; internal set; }
 	public string Name { get; internal set; }
+	/// <summary>The first of its controllers (NiObjectNET's controller chain), or -1.</summary>
+	public int Controller { get; internal set; } = -1;
 }
 
 public class NifAVObject : NifBlock
@@ -1169,6 +1318,9 @@ public class NifAVObject : NifBlock
 public sealed class NifNode : NifAVObject
 {
 	public int[] Children { get; internal set; }
+	/// <summary>An NiBillboardNode's mode (0 always face camera, 1 rotate about up, 2 rigid face camera, 3 always face center,
+	/// 4 rigid face center), -1 for other nodes.</summary>
+	public int BillboardMode { get; internal set; } = -1;
 }
 
 public sealed class NifGeometry : NifAVObject
@@ -1207,6 +1359,12 @@ public sealed class NifTexturing : NifProperty
 	public uint BaseClamp { get; internal set; } = 3;
 	public int DarkSource { get; internal set; } = -1;
 	public int GlowSource { get; internal set; } = -1;
+	/// <summary>0 replace, 1 decal, 2 modulate (the default), 3 hilight, 4 hilight2.</summary>
+	public uint ApplyMode { get; internal set; } = 2;
+	/// <summary>Each slot's source texture (0 base, 1 dark, 2 detail, 3 gloss, 4 glow, 5 bump, 6+ decals), -1 where empty.</summary>
+	public int[] Sources { get; internal set; } = [];
+	/// <summary>Each slot's texture transform, where it has one.</summary>
+	public NifTextureTransform?[] Transforms { get; internal set; } = [];
 }
 
 public sealed class NifSourceTexture : NifBlock
@@ -1389,12 +1547,6 @@ public sealed class NifControllerSequence : NifBlock
 	public string AccumRootName { get; internal set; }
 }
 
-/// <summary>A pre-interpolator NiKeyframeController (its data directly) or one with an interpolator.</summary>
-public sealed class NifKeyframeController : NifBlock
-{
-	public int DataRef { get; internal set; } = -1;
-	public int InterpolatorRef { get; internal set; } = -1;
-}
 
 /// <summary>NiTransformInterpolator: a pose (used where the data has no keys) and its keyframe data.</summary>
 public sealed class NifTransformInterpolator : NifBlock

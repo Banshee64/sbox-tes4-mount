@@ -39,6 +39,18 @@ public sealed class NifMeshPart
 	/// <summary>Its NiMaterialProperty's name ("skin" marks a body shape the race's skin texture replaces).</summary>
 	public string MaterialName;
 
+	/// <summary>The NiAlphaProperty's blend factors (Gamebryo's AlphaFunction: 0 one, 1 zero, 6 source alpha, 7 inverse source alpha…).</summary>
+	public int BlendSource = 6, BlendDestination = 7;
+	/// <summary>Blended as source alpha onto the destination unchanged (SRCALPHA, ONE): fire, waterfalls, glows.</summary>
+	public bool Additive => AlphaBlend && BlendDestination == 0;
+	/// <summary>NiVertexColorProperty: vertex colours as 0 nothing, 1 emissive, 2 ambient and diffuse; lighting 0 emissive only, 1 all.</summary>
+	public uint VertexMode = 2, LightingMode = 1;
+
+	/// <summary>The block indices of the NiTexturingProperty and NiMaterialProperty in force (-1 when none), for animating them.</summary>
+	public int TexturingProperty = -1, MaterialProperty = -1;
+	/// <summary>The node (block index) whose space the part is in when the model is split at moving nodes, else -1 (the root's).</summary>
+	public int Pivot = -1;
+
 	/// <summary>The names of the nodes above this part, root first (for attaching a rigid part to a skeleton's bone).</summary>
 	public string[] Ancestors = [];
 
@@ -89,9 +101,16 @@ public sealed class NifModel
 	/// Gamebryo skins), the bone worlds taken from <paramref name="skeleton"/> by node name where given (the skeleton a
 	/// creature or character part is attached to), else from the file's own nodes.
 	/// </summary>
-	public static NifModel Build( NifFile nif, IReadOnlyDictionary<string, Transform> skeleton = null )
+	public static NifModel Build( NifFile nif, IReadOnlyDictionary<string, Transform> skeleton = null ) => Build( nif, skeleton, null );
+
+	/// <summary>
+	/// Flattens a NIF split at <paramref name="pivots"/> (nodes that move on their own): each shape under one is kept in the
+	/// nearest such node's space and marked with it (<see cref="NifMeshPart.Pivot"/>), and a pivot shows even when its rest
+	/// flags hide it (its animation decides). Collision stays in the root's space at rest.
+	/// </summary>
+	public static NifModel Build( NifFile nif, IReadOnlyDictionary<string, Transform> skeleton, IReadOnlySet<int> pivots )
 	{
-		var model = new NifModel { _skeleton = skeleton };
+		var model = new NifModel { _skeleton = skeleton, _pivots = pivots };
 		var byIndex = new Dictionary<int, NifBlock>();
 		foreach ( var block in nif.Blocks )
 			byIndex[block.Index] = block;
@@ -104,12 +123,13 @@ public sealed class NifModel
 		foreach ( var root in nif.Blocks.OfType<NifAVObject>().Where( b => !children.Contains( b.Index ) ).Take( 1 ) )
 		{
 			model._worlds = NodeWorlds( byIndex, root );
-			model.Walk( byIndex, root, Transform.Identity, new Dictionary<string, NifProperty>(), 0, isRoot: true, [] );
+			model.Walk( byIndex, root, Transform.Identity, Transform.Identity, -1, new Dictionary<string, NifProperty>(), 0, isRoot: true, [] );
 		}
 		return model;
 	}
 
 	IReadOnlyDictionary<string, Transform> _skeleton;
+	IReadOnlySet<int> _pivots;
 	Dictionary<int, Transform> _worlds = new();
 
 	/// <summary>Every node's transform in the file's root space, by block index.</summary>
@@ -177,11 +197,16 @@ public sealed class NifModel
 		return result;
 	}
 
-	void Walk( Dictionary<int, NifBlock> blocks, NifAVObject obj, Transform parent, Dictionary<string, NifProperty> inherited, int depth, bool isRoot, string[] ancestors )
+	void Walk( Dictionary<int, NifBlock> blocks, NifAVObject obj, Transform parent, Transform drawParent, int pivot, Dictionary<string, NifProperty> inherited, int depth, bool isRoot, string[] ancestors )
 	{
 		if ( depth > 64 || string.Equals( obj.Name, "EditorMarker", StringComparison.OrdinalIgnoreCase ) )
 			return;
-		var world = parent * new Transform( obj.Translation, obj.Rotation, obj.Scale );
+		var local = new Transform( obj.Translation, obj.Rotation, obj.Scale );
+		var world = parent * local;
+		// shapes are drawn in the space of the nearest moving node (the root's when there is none)
+		bool isPivot = _pivots is not null && _pivots.Contains( obj.Index );
+		var draw = isPivot ? Transform.Identity : drawParent * local;
+		if ( isPivot ) pivot = obj.Index;
 
 		if ( obj.Collision >= 0 && blocks.TryGetValue( obj.Collision, out var c ) && c is NifCollisionObject collision
 			&& blocks.TryGetValue( collision.Body, out var b ) && b is NifRigidBody body && Solid( body.Layer ) )
@@ -194,7 +219,7 @@ public sealed class NifModel
 		}
 
 		// The root's hidden flag doesn't hide the model (BSFadeNode roots of some statics carry it); deeper ones do
-		if ( obj.Hidden && !isRoot )
+		if ( obj.Hidden && !isRoot && !isPivot )
 			return;
 
 		var properties = inherited;
@@ -211,11 +236,16 @@ public sealed class NifModel
 			case NifNode node:
 				foreach ( int child in node.Children )
 					if ( blocks.TryGetValue( child, out var next ) && next is NifAVObject av )
-						Walk( blocks, av, world, properties, depth + 1, false, [.. ancestors, node.Name ?? ""] );
+						Walk( blocks, av, world, draw, pivot, properties, depth + 1, false, [.. ancestors, node.Name ?? ""] );
 				break;
 			case NifGeometry geometry when blocks.TryGetValue( geometry.DataRef, out var d ) && d is NifGeometryData data:
-				AddPart( blocks, geometry, data, world, properties );
-				if ( Parts.Count > 0 && Parts[^1].Name == geometry.Name ) Parts[^1].Ancestors = ancestors;
+				int before = Parts.Count;
+				AddPart( blocks, geometry, data, _pivots is null ? world : draw, properties );
+				if ( Parts.Count > before )
+				{
+					Parts[^1].Ancestors = ancestors;
+					Parts[^1].Pivot = pivot;
+				}
 				break;
 		}
 	}
@@ -287,6 +317,7 @@ public sealed class NifModel
 
 		if ( properties.GetValueOrDefault( "NiTexturingProperty" ) is NifTexturing texturing )
 		{
+			part.TexturingProperty = texturing.Index;
 			if ( texturing.BaseUvSet < data.UvSets.Length )
 				part.Uvs = data.UvSets[texturing.BaseUvSet];
 			if ( blocks.TryGetValue( texturing.BaseSource, out var s ) && s is NifSourceTexture source )
@@ -297,17 +328,24 @@ public sealed class NifModel
 		if ( properties.GetValueOrDefault( "NiMaterialProperty" ) is NifMaterial material )
 		{
 			part.MaterialName = material.Name;
+			part.MaterialProperty = material.Index;
 			part.Diffuse = material.Diffuse;
 			part.Emissive = material.Emissive;
 			part.Alpha = material.Alpha;
 		}
 		if ( properties.GetValueOrDefault( "NiVertexColorProperty" ) is NifVertexColorProperty vertexColor )
+		{
 			part.VertexColors = vertexColor.VertexMode == 2;
+			part.VertexMode = vertexColor.VertexMode;
+			part.LightingMode = vertexColor.LightingMode;
+		}
 		if ( properties.GetValueOrDefault( "NiAlphaProperty" ) is NifAlpha alpha )
 		{
 			part.AlphaBlend = (alpha.Flags & 1) != 0;
 			part.AlphaTest = (alpha.Flags & 0x200) != 0;
 			part.AlphaThreshold = alpha.Threshold;
+			part.BlendSource = (alpha.Flags >> 1) & 0xF;
+			part.BlendDestination = (alpha.Flags >> 5) & 0xF;
 		}
 		if ( properties.GetValueOrDefault( "NiZBufferProperty" ) is NifZBuffer zbuffer )
 			part.DepthWrite = zbuffer.Write;
