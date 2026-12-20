@@ -116,3 +116,7 @@ Close s&box before deploying shaders; a DLL-only change just needs s&box restart
 - `tools/sdp.py <package.sdp>...` reads Oblivion's shader packages (`Data/Shaders/*.sdp`) and lists the water shaders in each.
 - `tools/d3d9dis.py <package.sdp> <ENTRY.pso>` disassembles one of them (SM 1.x-3.0 bytecode, with constant names from its CTAB),
   e.g. `WATER000.pso`, the exterior water surface that `water.shader-oblivion.shader` reimplements.
+
+## License
+
+MIT; see [LICENSE](LICENSE).
