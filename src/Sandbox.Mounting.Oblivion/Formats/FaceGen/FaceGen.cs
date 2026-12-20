@@ -123,3 +123,62 @@ public sealed class FaceGenAge
 		return null;
 	}
 }
+
+/// <summary>
+/// A FaceGen triangle file (FRTRI003, the FaceGen SDK's .tri): the mesh's vertices, then the replacement vertices of its
+/// modifier ("statistical") morphs; its differential morphs (a scale and an int16 offset per vertex: expressions, brows,
+/// visemes) and its modifier morphs (vertex indices whose positions are replaced, in order, by the extra vertices: blinks,
+/// squints, looks).
+/// </summary>
+public sealed class TriFile
+{
+	public int VertexCount { get; private init; }
+	/// <summary>The <see cref="VertexCount"/> mesh vertices, then each modifier's replacements.</summary>
+	public Vector3[] Vertices { get; private init; }
+	public (string Name, float Scale, short[] Offsets)[] Differences { get; private init; }
+	public (string Name, int[] Indices, int First)[] Modifiers { get; private init; }
+
+	public static TriFile Read( byte[] bytes )
+	{
+		if ( bytes.Length < 64 || Encoding.ASCII.GetString( bytes, 0, 5 ) != "FRTRI" ) throw new InvalidDataException( "not a FaceGen TRI file" );
+		int I( int at ) => BitConverter.ToInt32( bytes, at );
+		int vertices = I( 8 ), triangles = I( 12 ), quads = I( 16 ), labelled = I( 20 ), points = I( 24 ), uvs = I( 28 ), extension = I( 32 );
+		int differences = I( 36 ), modifiers = I( 40 ), extra = I( 44 );
+		if ( vertices <= 0 || extra < 0 || differences < 0 || modifiers < 0 ) throw new InvalidDataException( "bad TRI counts" );
+		int at = 64;
+		void Need( long size ) { if ( size < 0 || at + size > bytes.Length ) throw new InvalidDataException( "truncated TRI" ); }
+		var all = new Vector3[vertices + extra];
+		Need( all.Length * 12L );
+		for ( int i = 0; i < all.Length; i++, at += 12 )
+			all[i] = new Vector3( BitConverter.ToSingle( bytes, at ), BitConverter.ToSingle( bytes, at + 4 ), BitConverter.ToSingle( bytes, at + 8 ) );
+		at += triangles * 12 + quads * 16;
+		for ( int i = 0; i < labelled; i++ ) { Need( 8 ); at += 8 + I( at + 4 ); }
+		for ( int i = 0; i < points; i++ ) { Need( 20 ); at += 16; at += 4 + I( at ); }
+		if ( uvs > 0 ) { at += uvs * 8; if ( (extension & 1) != 0 ) at += triangles * 12 + quads * 16; }
+		string Name() { Need( 4 ); int length = I( at ); at += 4; Need( length ); var s = Encoding.ASCII.GetString( bytes, at, length ).TrimEnd( '\0' ); at += length; return s; }
+		var diffs = new (string, float, short[])[differences];
+		for ( int m = 0; m < differences; m++ )
+		{
+			var name = Name();
+			Need( 4 + vertices * 6L );
+			float scale = BitConverter.ToSingle( bytes, at ); at += 4;
+			var offsets = new short[vertices * 3];
+			Buffer.BlockCopy( bytes, at, offsets, 0, vertices * 6 ); at += vertices * 6;
+			diffs[m] = (name, scale, offsets);
+		}
+		var mods = new (string, int[], int)[modifiers];
+		int first = vertices;
+		for ( int m = 0; m < modifiers; m++ )
+		{
+			var name = Name();
+			Need( 4 ); int count = I( at ); at += 4;
+			Need( count * 4L );
+			var indices = new int[count];
+			Buffer.BlockCopy( bytes, at, indices, 0, count * 4 ); at += count * 4;
+			if ( first + count > all.Length ) throw new InvalidDataException( "TRI modifier past its vertices" );
+			mods[m] = (name, indices, first);
+			first += count;
+		}
+		return new TriFile { VertexCount = vertices, Vertices = all, Differences = diffs, Modifiers = mods };
+	}
+}

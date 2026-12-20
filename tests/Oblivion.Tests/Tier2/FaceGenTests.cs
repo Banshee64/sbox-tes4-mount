@@ -50,4 +50,34 @@ public class FaceGenTests( ITestOutputHelper output )
 			Assert.Equal( expected, age, 0.01f );
 		}
 	}
+
+	/// <summary>Every race's head part .tri reads, matches its mesh's vertex count, and its modifiers use exactly its extra
+	/// vertices (which the .egm covers too); the human head has the expressions, visemes and blinks the faceposer gets.</summary>
+	[SkippableFact]
+	public void FacialShapesReadForEveryRace()
+	{
+		OblivionData.Require();
+		var data = Characters.Read( OblivionData.Master );
+		int files = 0;
+		foreach ( var path in data.Races.Values.SelectMany( r => r.HeadModels ).Where( p => p is not null ).Distinct() )
+		{
+			var triPath = Path.ChangeExtension( path, ".tri" );
+			if ( !OblivionData.Archives.TryGet( triPath, out _ ) ) continue;
+			var tri = TriFile.Read( OblivionData.Archives.Read( triPath ) );
+			var nif = NifFile.Read( OblivionData.Archives.Read( path ) );
+			Assert.Contains( nif.Blocks.OfType<NifGeometryData>(), d => d.VertexCount == tri.VertexCount );
+			int used = tri.Modifiers.Sum( m => m.Indices.Length );
+			Assert.Equal( tri.Vertices.Length - tri.VertexCount, used );
+			Assert.All( tri.Modifiers, m => Assert.All( m.Indices, v => Assert.InRange( v, 0, tri.VertexCount - 1 ) ) );
+			var egmPath = Path.ChangeExtension( path, ".egm" );
+			if ( OblivionData.Archives.TryGet( egmPath, out _ ) )
+				Assert.Equal( tri.Vertices.Length, EgmFile.Read( OblivionData.Archives.Read( egmPath ) ).VertexCount );
+			files++;
+		}
+		var head = TriFile.Read( OblivionData.Archives.Read( @"meshes\characters\imperial\headhuman.tri" ) );
+		var names = head.Differences.Select( d => d.Name ).Concat( head.Modifiers.Select( m => m.Name ) ).ToList();
+		output.WriteLine( $"{files} head part .tri files; headhuman: {string.Join( ", ", names )}" );
+		foreach ( var expected in new[] { "Happy", "Anger", "Aah", "BrowUpLeft", "BlinkLeft", "BlinkRight", "LookUp" } )
+			Assert.Contains( expected, names );
+	}
 }

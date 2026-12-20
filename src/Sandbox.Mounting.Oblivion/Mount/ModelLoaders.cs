@@ -281,25 +281,71 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 	/// NPC's and race's coordinates summed, added to the NIF's vertices (the first geometry the .egm covers). A part stored
 	/// already turned gets its offsets turned the same way.
 	/// </summary>
-	Action<global::Oblivion.Formats.Nif.NifFile> Morph( OblivionMount mount, string path, float[] symmetric, float[] asymmetric )
+	Func<global::Oblivion.Formats.Nif.NifFile, ActorModels.FaceShapes> Morph( OblivionMount mount, string path, float[] symmetric, float[] asymmetric )
 	{
 		var egmPath = path is null ? null : System.IO.Path.ChangeExtension( path, ".egm" );
 		if ( egmPath is null || !mount.Archives.TryGet( egmPath, out _ ) ) return null;
+		var triPath = System.IO.Path.ChangeExtension( path, ".tri" );
 		var frame = FaceFrame( mount, path );
+		System.Numerics.Vector3 Turn( System.Numerics.Vector3 d ) => frame == Frame.PreTurned ? new System.Numerics.Vector3( d.Z, d.Y, -d.X ) : d;
 		return nif =>
 		{
 			var egm = global::Oblivion.Formats.FaceGen.EgmFile.Read( mount.Archives.Read( egmPath ) );
 			var data = nif.Blocks.OfType<global::Oblivion.Formats.Nif.NifGeometryData>().FirstOrDefault( d => d.Vertices is not null && d.VertexCount <= egm.VertexCount );
-			if ( data is null ) return;
-			var offsets = egm.Offsets( symmetric, asymmetric, data.Vertices.Length );
+			if ( data is null ) return null;
+			int count = data.Vertices.Length;
+			// all the .egm's vertices: the mesh's, then the .tri's modifier replacements, which take the face too
+			var offsets = egm.Offsets( symmetric, asymmetric, egm.VertexCount );
 			var vertices = (System.Numerics.Vector3[])data.Vertices.Clone();
-			for ( int i = 0; i < offsets.Length; i++ )
-			{
-				var d = offsets[i];
-				vertices[i] += frame == Frame.PreTurned ? new System.Numerics.Vector3( d.Z, d.Y, -d.X ) : d;
-			}
+			for ( int i = 0; i < count; i++ ) vertices[i] += Turn( offsets[i] );
 			data.Vertices = vertices;
+			return mount.Archives.TryGet( triPath, out _ ) ? FacialShapes( mount.Archives.Read( triPath ), offsets, count, data, Turn ) : null;
 		};
+	}
+
+	/// <summary>
+	/// A part's facial shapes from its .tri, as faceposer morphs: expressions, brows, visemes, blinks, squints and looks.
+	/// Differential morphs are offsets as stored; a modifier's are its replacement vertices less the ones they replace, both
+	/// with the face applied. Left/right pairs are named <c>…_left</c>/<c>…_right</c> for the faceposer's balance sliders.
+	/// </summary>
+	static ActorModels.FaceShapes FacialShapes( byte[] bytes, System.Numerics.Vector3[] face, int count, global::Oblivion.Formats.Nif.NifGeometryData data,
+		Func<System.Numerics.Vector3, System.Numerics.Vector3> turn )
+	{
+		global::Oblivion.Formats.FaceGen.TriFile tri;
+		try { tri = global::Oblivion.Formats.FaceGen.TriFile.Read( bytes ); } catch { return null; }
+		if ( tri.VertexCount != count ) return null;
+		System.Numerics.Vector3 Face( int i ) => i < face.Length ? face[i] : default;
+		var shapes = new List<(string, System.Numerics.Vector3[])>();
+		foreach ( var (name, scale, raw) in tri.Differences )
+		{
+			if ( FacialName( name ) is not { } shown ) continue;
+			var offsets = new System.Numerics.Vector3[count];
+			for ( int i = 0; i < count; i++ ) offsets[i] = turn( new System.Numerics.Vector3( raw[i * 3], raw[i * 3 + 1], raw[i * 3 + 2] ) * scale );
+			shapes.Add( (shown, offsets) );
+		}
+		foreach ( var (name, indices, first) in tri.Modifiers )
+		{
+			if ( FacialName( name ) is not { } shown ) continue;
+			var offsets = new System.Numerics.Vector3[count];
+			for ( int k = 0; k < indices.Length; k++ )
+			{
+				int v = indices[k];
+				if ( v < 0 || v >= count ) continue;
+				offsets[v] = turn( (tri.Vertices[first + k] + Face( first + k )) - (tri.Vertices[v] + Face( v )) );
+			}
+			shapes.Add( (shown, offsets) );
+		}
+		return shapes.Count > 0 ? new ActorModels.FaceShapes( data, shapes ) : null;
+	}
+
+	/// <summary>The morph name a .tri shape gets, or null to leave it out (the Disp* dialogue variants, vampire and hair morphs).</summary>
+	static string FacialName( string name )
+	{
+		if ( name.StartsWith( "Disp", StringComparison.Ordinal ) || name is "VampireMorph" or "HairMorph" ) return null;
+		if ( name.StartsWith( "Look", StringComparison.Ordinal ) ) return name; // directions, not sides
+		if ( name.EndsWith( "Left", StringComparison.Ordinal ) ) return name[..^4] + "_left";
+		if ( name.EndsWith( "Right", StringComparison.Ordinal ) ) return name[..^5] + "_right";
+		return name;
 	}
 
 	/// <summary>facegen\si.ctl's age control, read once.</summary>

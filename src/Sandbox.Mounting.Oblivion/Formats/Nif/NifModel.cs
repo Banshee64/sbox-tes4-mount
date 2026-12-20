@@ -13,6 +13,8 @@ using Quaternion = System.Numerics.Quaternion;
 public sealed class NifMeshPart
 {
 	public string Name;
+	/// <summary>The geometry its vertices came from, one for one.</summary>
+	public NifGeometryData Data;
 	public Vector3[] Positions;
 	public Vector3[] Normals;
 	public Vector2[] Uvs;
@@ -270,6 +272,7 @@ public sealed class NifModel
 			return;
 		var part = new NifMeshPart
 		{
+			Data = data,
 			Name = geometry.Name,
 			Positions = data.Vertices.Select( world.Point ).ToArray(),
 			Normals = data.Normals.Length == data.Vertices.Length

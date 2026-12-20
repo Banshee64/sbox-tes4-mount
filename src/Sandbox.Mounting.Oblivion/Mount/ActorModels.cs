@@ -26,7 +26,7 @@ struct SkinnedVertex
 sealed class PreparedActor
 {
 	public sealed record Bone( string Name, string Parent, Vector3 Position, Rotation Rotation, Transform Local );
-	public sealed record Part( PreparedModel.Part Material, SkinnedVertex[] Vertices );
+	public sealed record Part( PreparedModel.Part Material, SkinnedVertex[] Vertices, List<(string Name, MorphDelta[] Deltas)> Morphs = null );
 	public sealed record Animation( string Name, float FrameRate, bool Looping, Transform[][] Frames );
 	/// <summary>A ragdoll body on a bone: its mass, and its Havok shapes in the bone's space (s&amp;box units).</summary>
 	public sealed record Body( string Bone, Transform Pose, float Mass, List<Capsule> Capsules, List<Sphere> Spheres, List<(Vector3 Half, Transform At)> Boxes, List<Vector3[]> Hulls );
@@ -58,7 +58,10 @@ static class ActorModels
 	/// hair and eye textures); and optionally the bone a rigid part goes under, with a rotation (face parts: Bip01 Head, Y −90°).
 	/// </summary>
 	public readonly record struct PartSource( string Path, Func<NifMeshPart, string> Texture = null, string AttachBone = null, float[] AttachRotation = null,
-		System.Numerics.Vector3? HairTint = null, Action<NifFile> Morph = null, string FaceTint = null, string NormalMap = null );
+		System.Numerics.Vector3? HairTint = null, Func<NifFile, FaceShapes> Morph = null, string FaceTint = null, string NormalMap = null );
+
+	/// <summary>A FaceGen part's facial shapes: per shape, an offset per vertex of <paramref name="Data"/>, in the NIF's space.</summary>
+	public sealed record FaceShapes( NifGeometryData Data, List<(string Name, System.Numerics.Vector3[] Offsets)> Shapes );
 
 	/// <summary>Baked animations by skeleton and file: characters share theirs.</summary>
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<PreparedActor.Animation>> _animations = new();
@@ -95,7 +98,7 @@ static class ActorModels
 			NifFile partNif;
 			try { partNif = NifFile.Read( mount.Archives.Read( source.Path ) ); }
 			catch ( Exception e ) { Log( $"{name}: part {source.Path}: {e.Message}" ); continue; }
-			source.Morph?.Invoke( partNif ); // FaceGen's geometry morph, on the NIF's own vertices
+			var faceShapes = source.Morph?.Invoke( partNif ); // FaceGen's geometry morph, on the NIF's own vertices; its facial shapes
 			var model = NifModel.Build( partNif, skeleton );
 			Dictionary<string, NifTransform> ownNodes = null;
 			// a rigid part's root goes under the bone given, or the one its "Prn" names (BipedAnim::AttachToParent)
@@ -163,7 +166,8 @@ static class ActorModels
 						BlendWeights = new Color32( weights[0], weights[1], weights[2], weights[3] ),
 					};
 				}
-				actor.Parts.Add( new PreparedActor.Part( prepared, vertices ) );
+				actor.Parts.Add( new PreparedActor.Part( prepared, vertices,
+					faceShapes is not null && part.Data == faceShapes.Data ? Morphs( faceShapes, part.Data.Vertices, vertices ) : null ) );
 				points.AddRange( part.Positions );
 			}
 		}
@@ -277,10 +281,58 @@ static class ActorModels
 		}
 	}
 
+	/// <summary>
+	/// A part's facial shapes as morphs on its model vertices. Everything from the NIF's vertices to the model's is affine
+	/// (node transforms, attaching under a bone, units), so it's recovered by a least-squares fit of the one onto the other,
+	/// and its linear part carries the offsets.
+	/// </summary>
+	static List<(string, MorphDelta[])> Morphs( FaceShapes shapes, System.Numerics.Vector3[] local, SkinnedVertex[] vertices )
+	{
+		int n = Math.Min( local.Length, vertices.Length );
+		if ( n < 4 ) return null;
+		var lc = System.Numerics.Vector3.Zero; var fc = Vector3.Zero;
+		for ( int i = 0; i < n; i++ ) { lc += local[i]; fc += vertices[i].Position; }
+		lc /= n; fc /= n;
+		// A = (Σ y xᵀ)(Σ x xᵀ)⁻¹ on centred points
+		double[,] xx = new double[3, 3], yx = new double[3, 3];
+		for ( int i = 0; i < n; i++ )
+		{
+			var x = local[i] - lc; var y = vertices[i].Position - fc;
+			double[] xv = { x.X, x.Y, x.Z }, yv = { y.x, y.y, y.z };
+			for ( int r = 0; r < 3; r++ ) for ( int c = 0; c < 3; c++ ) { xx[r, c] += xv[r] * xv[c]; yx[r, c] += yv[r] * xv[c]; }
+		}
+		double det = xx[0, 0] * (xx[1, 1] * xx[2, 2] - xx[1, 2] * xx[2, 1]) - xx[0, 1] * (xx[1, 0] * xx[2, 2] - xx[1, 2] * xx[2, 0]) + xx[0, 2] * (xx[1, 0] * xx[2, 1] - xx[1, 1] * xx[2, 0]);
+		double scale = (xx[0, 0] + xx[1, 1] + xx[2, 2]) / 3;
+		if ( !(Math.Abs( det ) > 1e-9 * scale * scale * scale) ) return null; // flat: no unique fit
+		var inv = new double[3, 3];
+		for ( int r = 0; r < 3; r++ ) for ( int c = 0; c < 3; c++ )
+		{
+			int r1 = (c + 1) % 3, r2 = (c + 2) % 3, c1 = (r + 1) % 3, c2 = (r + 2) % 3;
+			inv[r, c] = (xx[r1, c1] * xx[r2, c2] - xx[r1, c2] * xx[r2, c1]) / det;
+		}
+		var a = new double[3, 3];
+		for ( int r = 0; r < 3; r++ ) for ( int c = 0; c < 3; c++ ) for ( int k = 0; k < 3; k++ ) a[r, c] += yx[r, k] * inv[k, c];
+		var result = new List<(string, MorphDelta[])>();
+		foreach ( var (name, offsets) in shapes.Shapes )
+		{
+			var deltas = new List<MorphDelta>();
+			for ( int i = 0; i < Math.Min( n, offsets.Length ); i++ )
+			{
+				var d = offsets[i];
+				if ( d.LengthSquared() < 1e-10f ) continue;
+				var m = new Vector3( (float)(a[0, 0] * d.X + a[0, 1] * d.Y + a[0, 2] * d.Z), (float)(a[1, 0] * d.X + a[1, 1] * d.Y + a[1, 2] * d.Z), (float)(a[2, 0] * d.X + a[2, 1] * d.Y + a[2, 2] * d.Z) );
+				deltas.Add( new MorphDelta( i, m, Vector3.Zero ) );
+			}
+			if ( deltas.Count > 0 ) result.Add( (name, deltas.ToArray()) );
+		}
+		return result.Count > 0 ? result : null;
+	}
+
 	/// <summary>Builds a prepared actor as a model (main thread): with its ragdoll when it has one, else a box to rest on.</summary>
 	public static Model Build( OblivionMount mount, PreparedActor actor, string resourceName )
 	{
 		var builder = Model.Builder.WithName( resourceName );
+		Vector3 viewMin = new( float.MaxValue ), viewMax = new( float.MinValue );
 		foreach ( var bone in actor.Bones )
 			builder.AddBone( bone.Name, bone.Position, bone.Rotation, bone.Parent );
 		foreach ( var part in actor.Parts )
@@ -289,7 +341,10 @@ static class ActorModels
 			mesh.CreateVertexBuffer( part.Vertices.Length, part.Vertices );
 			mesh.CreateIndexBuffer( part.Material.Indices.Length, part.Material.Indices );
 			mesh.Bounds = part.Material.Bounds;
+			if ( part.Morphs is not null )
+				foreach ( var (morph, deltas) in part.Morphs ) mesh.AddMorph( morph, deltas );
 			builder.AddMesh( mesh );
+			viewMin = Vector3.Min( viewMin, part.Material.Bounds.Mins ); viewMax = Vector3.Max( viewMax, part.Material.Bounds.Maxs );
 		}
 		foreach ( var animation in actor.Animations )
 		{
@@ -320,6 +375,13 @@ static class ActorModels
 		else if ( actor.Hull is { } hull )
 			foreach ( var (center, half, _) in hull.Boxes )
 				builder.AddCollisionBox( new Vector3( half.X, half.Y, half.Z ) * OblivionUnits.Scale, OblivionUnits.ToSbox( center ) );
+		// square across the ground: the sandbox's spawner turns a prefab 90° when it's deeper than it is wide
+		// (EntitySpawner.GetYawCorrection), which robes and capes can make a character
+		if ( viewMin.x <= viewMax.x )
+		{
+			float r = Math.Max( Math.Max( -viewMin.x, viewMax.x ), Math.Max( -viewMin.y, viewMax.y ) );
+			builder.WithViewBounds( new BBox( new Vector3( -r, -r, viewMin.z ), new Vector3( r, r, viewMax.z ) ) );
+		}
 		return builder.Create();
 	}
 
