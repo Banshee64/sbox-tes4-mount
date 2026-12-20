@@ -41,6 +41,9 @@ sealed class PreparedActor
 	public List<Body> Bodies = new();
 	public List<Joint> Joints = new();
 	public NifCollision Hull;
+	/// <summary>Model-space centres of the eyes and the mouth, for the faceposer's eyes/mouth attachments; empty for creatures.</summary>
+	public List<Vector3> Eyes = new();
+	public Vector3? Mouth;
 }
 
 /// <summary>
@@ -165,6 +168,15 @@ static class ActorModels
 						BlendIndices = new Color32( indices[0], indices[1], indices[2], indices[3] ),
 						BlendWeights = new Color32( weights[0], weights[1], weights[2], weights[3] ),
 					};
+				}
+				// where the eyes and mouth are, for the faceposer's close-up and handles
+				var file = System.IO.Path.GetFileNameWithoutExtension( source.Path ).ToLowerInvariant();
+				if ( vertices.Length > 0 && (file.StartsWith( "eye" ) || file.StartsWith( "mouth" )) )
+				{
+					var centre = Vector3.Zero;
+					foreach ( var v in vertices ) centre += v.Position;
+					centre /= vertices.Length;
+					if ( file.StartsWith( "eye" ) ) actor.Eyes.Add( centre ); else actor.Mouth = centre;
 				}
 				actor.Parts.Add( new PreparedActor.Part( prepared, vertices,
 					faceShapes is not null && part.Data == faceShapes.Data ? Morphs( faceShapes, part.Data.Vertices, vertices ) : null ) );
@@ -335,6 +347,21 @@ static class ActorModels
 		Vector3 viewMin = new( float.MaxValue ), viewMax = new( float.MinValue );
 		foreach ( var bone in actor.Bones )
 			builder.AddBone( bone.Name, bone.Position, bone.Rotation, bone.Parent );
+		// eyes and mouth on the head, facing the way the face does: the faceposer frames its close-up and handles by them
+		if ( actor.Eyes.Count == 2 && actor.Mouth is { } mouthAt && actor.Bones.FirstOrDefault( b => b.Name == "Bip01 Head" ) is { } head )
+		{
+			var eyesAt = (actor.Eyes[0] + actor.Eyes[1]) * 0.5f;
+			var facing = (eyesAt - head.Position).WithZ( 0 );
+			if ( facing.Length > 0.01f )
+			{
+				var headFrame = new Transform( head.Position, head.Rotation );
+				var rotation = Rotation.LookAt( facing.Normal, Vector3.Up );
+				var eyes = headFrame.ToLocal( new Transform( eyesAt, rotation ) );
+				var mouth = headFrame.ToLocal( new Transform( mouthAt, rotation ) );
+				builder.AddAttachment( "eyes", eyes.Position, eyes.Rotation, head.Name );
+				builder.AddAttachment( "mouth", mouth.Position, mouth.Rotation, head.Name );
+			}
+		}
 		foreach ( var part in actor.Parts )
 		{
 			var mesh = new Mesh( CellObjects.GetMaterial( mount, part.Material, skinned: true ) );

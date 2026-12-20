@@ -286,8 +286,9 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		var egmPath = path is null ? null : System.IO.Path.ChangeExtension( path, ".egm" );
 		if ( egmPath is null || !mount.Archives.TryGet( egmPath, out _ ) ) return null;
 		var triPath = System.IO.Path.ChangeExtension( path, ".tri" );
-		var frame = FaceFrame( mount, path );
-		System.Numerics.Vector3 Turn( System.Numerics.Vector3 d ) => frame == Frame.PreTurned ? new System.Numerics.Vector3( d.Z, d.Y, -d.X ) : d;
+		// offsets as stored: a part's own vertices are its .tri's (a part stored already turned has the turn on its node,
+		// which carries the offsets along with the vertices)
+		System.Numerics.Vector3 Turn( System.Numerics.Vector3 d ) => d;
 		return nif =>
 		{
 			var egm = global::Oblivion.Formats.FaceGen.EgmFile.Read( mount.Archives.Read( egmPath ) );
@@ -343,9 +344,19 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 	{
 		if ( name.StartsWith( "Disp", StringComparison.Ordinal ) || name is "VampireMorph" or "HairMorph" ) return null;
 		if ( name.StartsWith( "Look", StringComparison.Ordinal ) ) return name; // directions, not sides
-		if ( name.EndsWith( "Left", StringComparison.Ordinal ) ) return name[..^4] + "_left";
-		if ( name.EndsWith( "Right", StringComparison.Ordinal ) ) return name[..^5] + "_right";
-		return name;
+		// the faceposer's handles look for these names (eyeBlink_L, browDown_L, …); _L/_R pair them on one slider
+		string side = name.EndsWith( "Left", StringComparison.Ordinal ) ? "L" : name.EndsWith( "Right", StringComparison.Ordinal ) ? "R" : null;
+		if ( side is null ) return name;
+		var stem = name[..^(side == "L" ? 4 : 5)];
+		return stem switch
+		{
+			"Blink" => $"eyeBlink_{side}",
+			"Squint" => $"eyeSquint_{side}",
+			"BrowUp" => $"browOuterUp_{side}",
+			"BrowDown" => $"browDown_{side}",
+			"BrowIn" => $"browIn_{side}",
+			_ => $"{stem}_{side}",
+		};
 	}
 
 	/// <summary>facegen\si.ctl's age control, read once.</summary>
