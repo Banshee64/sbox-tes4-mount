@@ -20,7 +20,7 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | ![The Imperial City across Lake Rumare, with an airboat from the Half-Life 2 mount](docs/screenshots/lake-rumare-imperial-city.jpg) | ![The Imperial City walls and the White-Gold Tower](docs/screenshots/imperial-city-walls.jpg) |
 | Lake Rumare and the Imperial City, with the game's water, sky and distant land (and an airboat from s&box's Half-Life 2 mount) | On the Imperial City walls |
 | ![A wooden bridge over a river among wooded hills](docs/screenshots/river-bridge-hills.jpg) | ![A wayshrine overlooking the forest, the White-Gold Tower in the haze](docs/screenshots/shrine-view-white-gold-tower.jpg) |
-| A river crossing: streamed terrain, objects and SpeedTree trees | A wayshrine above the forest, the White-Gold Tower in the distance haze |
+| A river crossing: streamed terrain, objects and `.spt` trees | A wayshrine above the forest, the White-Gold Tower in the distance haze |
 
 ## Status
 
@@ -34,7 +34,7 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | Plugin reader (TES4 20-byte headers, groups, zlib records, `XXXX`) | ✅ |
 | NIF reader: 20.0.0.4/5 and 10.x files, nodes, geometry, skinning, properties, extra data, controllers and animation (`.kf`), particles, Havok collision | ✅ 1,763 of Tamriel's 1,765 placed models (two are NetImmerse 10.0.1.0) |
 | DDS: DXT1/3/5, RGB 24/32, luminance 8/16, mip chains | ✅ |
-| SpeedTree `.spt` trees, grown as the game grows them | ✅ |
+| `.spt` trees, grown as the game grows them | ✅ |
 | FaceGen: `.egm`/`.egt`/`.tri` face shapes and textures from each NPC's face coordinates | ✅ |
 | Sounds: SOUN records, WAV/PCM, random files from sound folders | ✅ |
 
@@ -48,7 +48,7 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | Sky and weather: baked sky with cloud layers, sun, ambient and fog from the climate's weather; time of day and day-night cycle by console variable | ✅ (the settings menu doesn't appear yet; night lighting is a little off) |
 | Distant land (LOD blocks) and distant objects (`DistantLOD`, `_far` models), cut out under loaded cells | ✅ |
 | Objects: references of each streamed cell, persistent references, enable parents, doors, collision; editor markers hidden | ✅ |
-| Trees: 3D SpeedTree trees near you, the game's billboards in the distance, trunk collision | ✅ |
+| Trees: 3D `.spt` trees near you, the game's billboards in the distance, trunk collision | ✅ |
 | Animated objects: waterfalls, fire, particles, butterflies, flickering lights | ✅ (no ship-mast sway or candle flames yet) |
 | World sounds: region sounds by weather and hour, weather ambience, placed loops (waterfalls, fires, torches, ships) | ✅ (no water ambience or door sounds yet) |
 | Interiors, other worldspaces, Shivering Isles, plugins and load order | ❌ |
@@ -84,7 +84,7 @@ A cell is 4096 units, which is 2304 in. All of Tamriel spans about X −147k…1
 
 ## Layout
 
-- `src/Sandbox.Mounting.Oblivion/Formats/`: engine-free readers and game rules (BSA, plugin, NIF, DDS, SpeedTree, FaceGen, sky,
+- `src/Sandbox.Mounting.Oblivion/Formats/`: engine-free readers and game rules (BSA, plugin, NIF, DDS, `.spt` trees, FaceGen, sky,
   world records, combat, movement, stats, equipment, sounds). They must not reference s&box; the test project compiles them without it.
 - `src/Sandbox.Mounting.Oblivion/Mount/`: the s&box side. The main entry points:
   - `OblivionMount` registers the resources and the `maps/tamriel` scene; `ModelLoaders` the spawn menu models and NPC prefabs.
@@ -118,7 +118,7 @@ Close s&box before deploying shaders; a DLL-only change just needs s&box restart
 
 ## Credits
 
-- [SurDno/tes4decomp-public](https://github.com/SurDno/tes4decomp-public): the Oblivion decompilation this mount's game behaviour, and its SpeedTree port, are built from.
+- [SurDno/tes4decomp-public](https://github.com/SurDno/tes4decomp-public): the Oblivion decompilation this mount's game behaviour, and its `.spt` tree generation, are built from.
 - [Facepunch/sbox-mounts](https://github.com/Facepunch/sbox-mounts): Facepunch's official s&box mounts, the reference for how a mount registers resources and builds scenes.
 - [smilefordiscord/sbox-blam-mount](https://github.com/smilefordiscord/sbox-blam-mount): the Halo mount, whose model, animation and spawn-menu approach this mount follows.
 
