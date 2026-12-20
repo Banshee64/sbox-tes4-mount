@@ -32,4 +32,16 @@ public class PackageTests( ITestOutputHelper output )
 		Assert.Equal( new[] { "CreatureZombie1", "CreatureZombie2", "CreatureZombie3", "CreatureZombie4" },
 			zombies.Entries.Select( f => byForm[f].EditorId ).OrderBy( n => n ) );
 	}
+
+	/// <summary>Every vanilla package has a type, the old 4-byte PKDTs (u16 flags, type in byte 2) included.</summary>
+	[SkippableFact]
+	public void OldPackageDataGivesTheType()
+	{
+		OblivionData.Require();
+		var packages = PackageRecord.Read( OblivionData.Master ).Values.ToList();
+		output.WriteLine( $"{packages.Count} packages; types: " + string.Join( ", ", packages.GroupBy( p => p.Type ).OrderBy( g => g.Key ).Select( g => $"{g.Key}×{g.Count()}" ) ) );
+		Assert.DoesNotContain( packages, p => p.Type == -1 );
+		Assert.All( packages, p => Assert.InRange( p.Type, 0, 17 ) );
+		Assert.All( packages.Where( p => p.LocationType != -1 ), p => Assert.InRange( p.LocationType, 0, 7 ) );
+	}
 }

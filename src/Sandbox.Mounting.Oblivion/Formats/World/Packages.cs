@@ -35,6 +35,7 @@ public readonly record struct Condition( byte Type, float Value, uint Function, 
 public sealed record PackageRecord( uint FormId, string EditorId, uint Flags, int Type, int LocationType, uint LocationValue, int Radius,
 	Condition[] Conditions )
 {
+	public const int Explore = 0;
 	public const int Wander = 5;
 	public const int LocationEditor = 3;
 
@@ -59,17 +60,23 @@ public sealed record PackageRecord( uint FormId, string EditorId, uint Flags, in
 			foreach ( var sub in record.Subrecords )
 			{
 				var d = sub.Data.Span;
-				if ( sub.Type == PKDT && d.Length >= 5 )
+				if ( sub.Type == PKDT )
 				{
-					// old 4-byte form: flags in the low 3 bytes, type in the fourth
-					if ( d.Length >= 8 ) { flags = BinaryPrimitives.ReadUInt32LittleEndian( d ); type = d[4]; }
-					else { flags = BinaryPrimitives.ReadUInt32LittleEndian( d ) & 0xFFFFFF; type = d[3]; }
+					// TESPackage::Load: 8 bytes are u32 flags and the type; the old 4-byte form (OLD_PACKAGE_DATA) u16 flags
+					// and the type in byte 2; any other size flags 0 and Explore
+					if ( d.Length == 8 ) { flags = BinaryPrimitives.ReadUInt32LittleEndian( d ); type = (sbyte)d[4]; }
+					else if ( d.Length == 4 ) { flags = BinaryPrimitives.ReadUInt16LittleEndian( d ); type = (sbyte)d[2]; }
+					else { flags = 0; type = Explore; }
 				}
-				else if ( sub.Type == PLDT && d.Length >= 12 )
+				else if ( sub.Type == PLDT )
 				{
-					locationType = BinaryPrimitives.ReadInt32LittleEndian( d );
-					locationValue = BinaryPrimitives.ReadUInt32LittleEndian( d[4..] );
-					radius = BinaryPrimitives.ReadInt32LittleEndian( d[8..] );
+					// PACK_LOC_FILE: the type a char (then 3 bytes' padding), the form and radius; read into a zeroed
+					// struct, so a short one is zero-padded
+					var pl = new byte[12].AsSpan();
+					d[..Math.Min( d.Length, 12 )].CopyTo( pl );
+					locationType = (sbyte)pl[0];
+					locationValue = BinaryPrimitives.ReadUInt32LittleEndian( pl[4..] );
+					radius = BinaryPrimitives.ReadInt32LittleEndian( pl[8..] );
 				}
 				else if ( sub.Type == CTDA && d.Length >= 20 )
 					conditions.Add( new Condition( d[0], BinaryPrimitives.ReadSingleLittleEndian( d[4..] ), BinaryPrimitives.ReadUInt32LittleEndian( d[8..] ),
