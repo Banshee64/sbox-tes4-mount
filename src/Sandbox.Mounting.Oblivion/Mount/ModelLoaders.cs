@@ -513,7 +513,9 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 				// Oblivion actors face +Y; navigation turns an NPC's +X along its path
 				renderer.LocalRotation = Rotation.FromYaw( -90 );
 			}
-			float radius = Math.Max( Math.Min( bounds.Size.x, bounds.Size.y ) * 0.35f, 4 );
+			// the model's bounds are squared across (for the spawner), so a long animal (the rat and its tail) would get a
+			// capsule as wide as it is long: size it by height too
+			float radius = Math.Clamp( Math.Min( Math.Min( bounds.Size.x, bounds.Size.y ) * 0.35f, bounds.Size.z * 0.3f ), 4, 24 );
 			float height = Math.Max( bounds.Maxs.z, radius * 2 );
 			renderer.LocalPosition = Vector3.Up * Math.Max( -bounds.Mins.z, 0 );
 			var capsule = root.AddComponent<CapsuleCollider>();
