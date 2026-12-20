@@ -57,7 +57,7 @@ static class ModelResources
 			if ( !string.IsNullOrEmpty( creature.EditorId ) && creature.Parts.Length > 0 && mount.Archives.TryGet( creature.Skeleton, out _ ) )
 				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated )) );
 
-		var shared = actors.GroupBy( a => Slug( a.Name ) ).Where( g => g.Count() > 1 ).Select( g => g.Key ).ToHashSet();
+		var shared = actors.Where( a => MenuActors.Contains( a.EditorId ) ).GroupBy( a => Slug( a.Name ) ).Where( g => g.Count() > 1 ).Select( g => g.Key ).ToHashSet();
 		foreach ( var (kind, editorId, name, loader) in actors )
 		{
 			var id = editorId.ToLowerInvariant();
@@ -67,6 +67,7 @@ static class ModelResources
 			context.Add( ResourceType.Model, $"animated/{kind}/{id}", animated );
 			count++;
 
+			if ( !MenuActors.Contains( editorId ) ) continue;
 			var slug = Slug( name );
 			var title = string.IsNullOrWhiteSpace( name ) ? editorId : shared.Contains( slug ) ? $"{name} ({editorId})" : name;
 			var file = string.IsNullOrEmpty( slug ) ? id : shared.Contains( slug ) ? $"{slug}_{id}" : slug;
@@ -76,6 +77,12 @@ static class ModelResources
 		}
 		return count;
 	}
+
+	/// <summary>The NPC menu's actors for now, a few common ones to test with: the rest come later.</summary>
+	static readonly HashSet<string> MenuActors = new( StringComparer.OrdinalIgnoreCase )
+	{
+		"ImperialLegionSoldier", "ImperialLegionForester", "BanditHighwayman01", "ArenaFan1", "CreatureRat", "CreatureWolfTimber",
+	};
 
 	/// <summary>A name as a file name the NPC menu turns back into its title: lower case words joined by underscores.</summary>
 	static string Slug( string name ) => string.Join( '_', new string( (name ?? "").ToLowerInvariant().Select( c => char.IsLetterOrDigit( c ) ? c : ' ' ).ToArray() )
@@ -288,7 +295,7 @@ sealed class ActorPrefab( string title, string model ) : ResourceLoader<Oblivion
 {
 	protected override object Load()
 	{
-		var path = $"mount://{Host.Ident}/{model}";
+		var path = $"mount://{Host.Ident}/{model}.vmdl"; // registered models are served with the model extension
 		var builder = new PrefabBuilder().WithName( Path ).WithMetadata( "Title", title )
 			.WithMetadata( "Group", Host.Title ).WithMetadata( "PreviewModel", path ).WithMetadata( "PreviewSequence", "idle" );
 		using ( builder.Scope() )
