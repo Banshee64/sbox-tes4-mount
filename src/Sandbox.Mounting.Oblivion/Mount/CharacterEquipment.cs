@@ -66,12 +66,46 @@ partial class OblivionCreatureNpc
 		catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: weapon model {path} for '{GameObject.Name}': {e.Message}" ); }
 	}
 
-	/// <summary>Keeps the weapon on its node: in hand while fighting, sheathed otherwise.</summary>
+	bool _drawWanted, _weaponInHand;
+	float _switchAt = -1;
+	string _placedOn;
+
+	/// <summary>
+	/// Drawing and sheathing: when it starts or stops fighting it plays its set's equip or unequip group, and the weapon
+	/// moves between sheath and hand at that group's "Attach" or "Detach" text key, as the game's biped does.
+	/// </summary>
+	void UpdateEquipment()
+	{
+		if ( Stats is not { IsCreature: false } ) return;
+		bool want = WeaponDrawn;
+		if ( want != _drawWanted )
+		{
+			_drawWanted = want;
+			var sequence = PlayAction( WeaponSet + (want ? "equip" : "unequip") );
+			string key = want ? "attach" : "detach";
+			float at = sequence?.TextKeys?.Where( k => k.Text.Trim().Equals( key, StringComparison.OrdinalIgnoreCase ) ).Select( k => k.Time ).DefaultIfEmpty( 0 ).First() ?? 0;
+			_switchAt = Time.Now + at;
+		}
+		if ( _switchAt >= 0 && Time.Now >= _switchAt )
+		{
+			_weaponInHand = _drawWanted;
+			_switchAt = -1;
+		}
+		UpdateWeaponPlacement();
+	}
+
+	/// <summary>Keeps the weapon on its node: in hand once drawn, sheathed otherwise.</summary>
 	void UpdateWeaponPlacement()
 	{
 		if ( !_weaponObject.IsValid() || !Renderer.IsValid() || Weapon is null ) return;
-		string bone = WeaponDrawn ? "Weapon" : Weapon.Type is 1 or 3 or 4 or 5 ? "BackWeapon" : "SideWeapon";
-		if ( Renderer.TryGetBoneTransform( bone, out var transform ) ) _weaponObject.WorldTransform = transform.WithScale( 1 );
+		string bone = _weaponInHand ? "Weapon" : Weapon.Type is 1 or 3 or 4 or 5 ? "BackWeapon" : "SideWeapon";
+		bool found = Renderer.TryGetBoneTransform( bone, out var transform );
+		if ( found ) _weaponObject.WorldTransform = transform.WithScale( 1 );
+		if ( _placedOn != bone )
+		{
+			_placedOn = bone;
+			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: '{GameObject.Name}' weapon {Weapon.EditorId} on {bone}{(found ? "" : " (bone not found)")}" );
+		}
 	}
 
 	protected override void OnPreRender()

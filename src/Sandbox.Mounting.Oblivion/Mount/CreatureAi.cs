@@ -261,6 +261,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		if ( Health <= 0 ) return;
 		UpdateCombatAwareness();
 		UpdateFlee();
+		UpdateEquipment();
 		Animate();
 		ApplyMorphs();
 		PlaySoundKeys();
