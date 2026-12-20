@@ -56,6 +56,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 
 	protected override void OnStart()
 	{
+		_sinceStart = 0;
 		Renderer ??= GameObject.GetComponentInChildren<SkinnedModelRenderer>();
 		if ( GetComponent<NavigationLayer>() is { } navigation ) SetMovement( navigation );
 		// a map that has no navmesh of its own gets one (Tamriel's streamer builds tiles around loaded cells instead)
@@ -75,6 +76,23 @@ sealed class OblivionCreatureNpc : BaseNpc
 	{
 		base.OnUpdate();
 		Animate();
+		Diagnose();
+	}
+
+	RealTimeSince _sinceStart;
+	int _reports;
+
+	/// <summary>For the first half minute, how the creature is getting on, every five seconds (to find why one stands still).</summary>
+	void Diagnose()
+	{
+		if ( _reports >= 6 || _sinceStart < 5 * (_reports + 1) ) return;
+		_reports++;
+		var agent = GetComponent<NavMeshAgent>();
+		var nav = Scene.NavMesh;
+		var closest = nav.IsEnabled ? nav.GetClosestPoint( WorldPosition, 200 ) : null;
+		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}': schedule {ActiveSchedule?.GetType().Name ?? "none"}, " +
+			$"navigating {agent?.IsNavigating}, target {agent?.TargetPosition}, speed {agent?.Velocity.WithZ( 0 ).Length:0.0}, max {agent?.MaxSpeed:0.0}, " +
+			$"navmesh {(nav.IsEnabled ? closest is { } c ? $"{c.Distance( WorldPosition ):0} away" : "none within 200" : "off")}, sequence {_sequence}" );
 	}
 
 	/// <summary>Idle, walk or run by how fast the agent is going, the walk and run played at the rate that matches it.</summary>
@@ -84,12 +102,13 @@ sealed class OblivionCreatureNpc : BaseNpc
 		_speeds ??= ActorLocomotion.Get( Renderer.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer.Model?.Name );
 		var agent = GetComponent<NavMeshAgent>();
 		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
+		float scale = Renderer.LocalScale.x > 0 ? Renderer.LocalScale.x : 1; // a scaled model's root travels scaled
 
 		string sequence = "idle";
 		float rate = 1;
 		if ( speed > 2 && _speeds is not null )
 		{
-			float walk = _speeds.GetValueOrDefault( "forward" ), run = _speeds.GetValueOrDefault( "fastforward" );
+			float walk = _speeds.GetValueOrDefault( "forward" ) * scale, run = _speeds.GetValueOrDefault( "fastforward" ) * scale;
 			bool running = run > 0 && (walk <= 0 || speed > (walk + run) * 0.5f);
 			sequence = running ? "fastforward" : walk > 0 ? "forward" : "idle";
 			float animated = running ? run : walk;

@@ -502,7 +502,15 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 			renderer.Sequence.Name = "idle";
 			renderer.Sequence.Looping = true;
 
-			var bounds = loaded.Bounds;
+			// a creature's base scale (BNAM: the mud crab is half size, the timber wolf 1.25) scales its whole model
+			float scale = creature is not null && creature.BaseScale > 0 ? creature.BaseScale : 1;
+			var bounds = new BBox( loaded.Bounds.Mins * scale, loaded.Bounds.Maxs * scale );
+			if ( creature is not null )
+			{
+				renderer.LocalScale = scale;
+				// Oblivion actors face +Y; navigation turns an NPC's +X along its path
+				renderer.LocalRotation = Rotation.FromYaw( -90 );
+			}
 			float radius = Math.Max( Math.Min( bounds.Size.x, bounds.Size.y ) * 0.35f, 4 );
 			float height = Math.Max( bounds.Maxs.z, radius * 2 );
 			renderer.LocalPosition = Vector3.Up * Math.Max( -bounds.Mins.z, 0 );
@@ -532,6 +540,11 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 				navigation.WalkSpeed = walk;
 				navigation.RunSpeed = run;
 				navigation.TurnSpeed = 4;
+				// BaseNpc expects an animation layer (it reports grounded, carried and moving to it); the creature's own
+				// sequences are played by OblivionCreatureNpc
+				var animation = root.AddComponent<Sandbox.Npcs.Layers.AnimationLayer>();
+				animation.TurnsBody = false;
+				animation.EnableFootstepSounds = false;
 			}
 		}
 		return builder.Create();
