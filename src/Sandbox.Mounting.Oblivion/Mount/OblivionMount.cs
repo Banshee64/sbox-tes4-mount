@@ -99,13 +99,15 @@ public sealed class OblivionMount : BaseGameMount
 				context.Add( ResourceType.Texture, file.Path, new DdsTextureLoader( file.Path ) );
 		}
 
+		int models = ModelResources.Register( context, this );
+
 		foreach ( var world in _worlds.Where( w => w.FormId == WorldSpace.TamrielFormId ) )
 			context.Add( ResourceType.Scene, $"maps/{world.EditorId.ToLowerInvariant()}", new WorldSceneLoader( world.FormId, world.EditorId ) );
 
 		Current = this;
 		StreamerWatcher.Start();
 		IsMounted = true;
-		Log.Info( $"Oblivion: mounted {_archives.Count} archived files, {_worlds.Count} worldspaces, {_landTextures.Count} land textures" );
+		Log.Info( $"Oblivion: mounted {_archives.Count} archived files, {_worlds.Count} worldspaces, {_landTextures.Count} land textures, {models} models" );
 		return Task.CompletedTask;
 	}
 

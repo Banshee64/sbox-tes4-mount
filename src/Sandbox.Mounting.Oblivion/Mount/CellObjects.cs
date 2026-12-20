@@ -185,8 +185,7 @@ static class CellObjects
 
 	static PreparedModel GetPrepared( OblivionMount mount, string model )
 	{
-		var path = "meshes\\" + model.ToLowerInvariant();
-		return _prepared.GetOrAdd( path, p => new Lazy<PreparedModel>( () => PrepareModel( mount, p ) ) ).Value;
+		return GetPreparedPath( mount, "meshes\\" + model.ToLowerInvariant() );
 	}
 
 	/// <summary>A tree grown from its SpeedTree file with one seed (SpeedTreeRT as the game drives it), decoded once per tree and seed.</summary>
@@ -449,12 +448,32 @@ static class CellObjects
 		return go;
 	}
 
+	/// <summary>A model in the archives decoded for browsing (any thread): null when it can't be read or draws nothing.</summary>
+	public static PreparedModel PrepareForBrowsing( OblivionMount mount, string archivePath ) =>
+		GetPreparedPath( mount, archivePath ) is { IsDrawn: true } model ? model : null;
+
+	/// <summary>A TREE grown with its first seed, for browsing (any thread).</summary>
+	public static PreparedModel PrepareTreeForBrowsing( OblivionMount mount, TreeRecord tree ) =>
+		GetPreparedTree( mount, tree, tree.Seeds.Length > 0 ? tree.Seeds[0] : 0 ) is { IsDrawn: true } model ? model : null;
+
+	/// <summary>Builds a prepared model as a mounted resource named <paramref name="name"/> (main thread).</summary>
+	public static Model BuildForBrowsing( OblivionMount mount, PreparedModel prepared, string name ) => BuildModel( mount, prepared, name );
+
+	static PreparedModel GetPreparedPath( OblivionMount mount, string archivePath ) =>
+		_prepared.GetOrAdd( archivePath, p => new Lazy<PreparedModel>( () => PrepareModel( mount, p ) ) ).Value;
+
 	static Model GetModel( OblivionMount mount, PreparedModel prepared )
 	{
 		if ( _models.TryGetValue( prepared.Path, out var existing ) )
 			return existing;
+		var model = BuildModel( mount, prepared, $"oblivion/{prepared.Path.Replace( '\\', '/' )}.vmdl" );
+		_models[prepared.Path] = model;
+		return model;
+	}
 
-		var builder = Model.Builder.WithName( $"oblivion/{prepared.Path.Replace( '\\', '/' )}.vmdl" );
+	static Model BuildModel( OblivionMount mount, PreparedModel prepared, string name )
+	{
+		var builder = Model.Builder.WithName( name );
 		foreach ( var part in prepared.Parts )
 		{
 			var mesh = new Mesh( GetMaterial( mount, part ) );
@@ -487,9 +506,7 @@ static class CellObjects
 				builder.AddCollisionCapsule( OblivionUnits.ToSbox( a ), OblivionUnits.ToSbox( b ), radius * s );
 		}
 
-		var model = builder.Create();
-		_models[prepared.Path] = model;
-		return model;
+		return builder.Create();
 	}
 
 	static Material GetLeafMaterial( OblivionMount mount, string texture )
