@@ -29,7 +29,8 @@ sealed class PreparedActor
 	public sealed record Part( PreparedModel.Part Material, SkinnedVertex[] Vertices, List<(string Name, MorphDelta[] Deltas)> Morphs = null );
 	/// <summary>A baked sequence; <paramref name="MoveSpeed"/> is how fast its accumulation root travels across the ground
 	/// (s&amp;box units a second), which the game matches its playback rate to.</summary>
-	public sealed record Animation( string Name, float FrameRate, bool Looping, Transform[][] Frames, float MoveSpeed = 0 );
+	public sealed record Animation( string Name, float FrameRate, bool Looping, Transform[][] Frames, float MoveSpeed = 0,
+		float Duration = 0, (float Time, string Text)[] TextKeys = null );
 	/// <summary>A ragdoll body on a bone: its mass, and its Havok shapes in the bone's space (s&amp;box units).</summary>
 	public sealed record Body( string Bone, Transform Pose, float Mass, List<Capsule> Capsules, List<Sphere> Spheres, List<(Vector3 Half, Transform At)> Boxes, List<Vector3[]> Hulls );
 	/// <summary>A joint between bodies A (the child) and B, each frame in its bone's space: Z the twist or hinge axis, X the
@@ -298,7 +299,9 @@ static class ActorModels
 					if ( from is { } a && to is { } b )
 						moveSpeed = new System.Numerics.Vector2( b.X - a.X, b.Y - a.Y ).Length() / animation.Duration * OblivionUnits.Scale;
 				}
-				return new PreparedActor.Animation( animationName, FrameRate, animation.CycleType == 0, baked, moveSpeed );
+				// text keys relative to the sequence's start: "Hit" is when an attack lands, "Sound: X" plays a sound
+				var keys = animation.TextKeys.Select( k => (k.Time - animation.Start, k.Text) ).ToArray();
+				return new PreparedActor.Animation( animationName, FrameRate, animation.CycleType == 0, baked, moveSpeed, animation.Duration, keys );
 			}
 			catch ( Exception e ) { Log( $"{name}: animation {path}: {e.Message}" ); return null; }
 		}
@@ -429,6 +432,7 @@ static class ActorModels
 		}
 		var model = builder.Create();
 		ActorLocomotion.Register( resourceName, actor.Animations.ToDictionary( a => a.Name, a => a.MoveSpeed, StringComparer.OrdinalIgnoreCase ) );
+		ActorLocomotion.RegisterSequences( resourceName, actor.Animations.ToDictionary( a => a.Name, a => new ActorSequence( a.Duration, a.TextKeys ?? [] ), StringComparer.OrdinalIgnoreCase ) );
 		if ( _faceLog is not null && _loggedFaces.Add( resourceName ) )
 			Log( $"{resourceName}: face {_faceLog}; attachments read back: eyes {model.Attachments.GetTransform( "eyes" )?.Position.ToString() ?? "none"}, mouth {model.Attachments.GetTransform( "mouth" )?.Position.ToString() ?? "none"} ({model.Attachments.Count} in all)" );
 		_faceLog = null;

@@ -11,9 +11,26 @@ using Oblivion.Formats.World;
 namespace Sandbox.Mounting.Oblivion;
 
 /// <summary>How fast each baked sequence of an actor model travels (s&amp;box units a second), by model resource name.</summary>
+/// <summary>A baked sequence's length (seconds) and text keys (seconds from its start).</summary>
+sealed record ActorSequence( float Duration, (float Time, string Text)[] TextKeys )
+{
+	/// <summary>When the attack lands: the first "Hit" key (keys may carry several lines).</summary>
+	public float? Hit => TextKeys.Where( k => k.Text.Split( '\n' ).Any( l => l.Trim().Equals( "Hit", StringComparison.OrdinalIgnoreCase ) ) )
+		.Select( k => (float?)k.Time ).FirstOrDefault();
+}
+
 static class ActorLocomotion
 {
 	static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, float>> _speeds = new( StringComparer.OrdinalIgnoreCase );
+	static readonly ConcurrentDictionary<string, IReadOnlyDictionary<string, ActorSequence>> _sequences = new( StringComparer.OrdinalIgnoreCase );
+
+	public static void RegisterSequences( string model, IReadOnlyDictionary<string, ActorSequence> sequences )
+	{
+		if ( !string.IsNullOrEmpty( model ) ) _sequences[Normalise( model )] = sequences;
+	}
+
+	public static IReadOnlyDictionary<string, ActorSequence> Sequences( string model ) =>
+		model is not null && _sequences.TryGetValue( Normalise( model ), out var s ) ? s : null;
 
 	public static void Register( string model, IReadOnlyDictionary<string, float> speeds )
 	{
@@ -43,7 +60,7 @@ static class ActorLocomotion
 /// playback rate that matches its root's travel to the speed it's moving at (so feet don't slide).
 /// </para>
 /// </summary>
-sealed class OblivionCreatureNpc : BaseNpc
+sealed partial class OblivionCreatureNpc : BaseNpc
 {
 	public const string Tag = "oblivion_creature";
 
@@ -66,6 +83,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 		_sinceStart = 0;
 		_home = WorldPosition;
 		Identify();
+		SetUpHealth();
 		Renderer ??= GameObject.GetComponentInChildren<SkinnedModelRenderer>();
 		// a prefab normally wires these by reference; this component is added at runtime, so it finds them itself
 		Animation ??= GetComponent<AnimationLayer>();
@@ -137,6 +155,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 
 	protected override BaseSchedule SelectSchedule()
 	{
+		if ( SelectCombatSchedule() is { } combat ) return combat;
 		// the first package whose conditions hold runs, as the game's package list does
 		var package = Creature?.Packages?.Select( f => OblivionActors.Packages.GetValueOrDefault( f ) )
 			.FirstOrDefault( p => p is not null && p.ConditionsHold( Evaluate ) );
@@ -161,6 +180,9 @@ sealed class OblivionCreatureNpc : BaseNpc
 	protected override void OnUpdate()
 	{
 		base.OnUpdate();
+		if ( Health <= 0 ) return;
+		UpdateCombatAwareness();
+		UpdateFlee();
 		Animate();
 		Diagnose();
 	}
@@ -192,7 +214,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 	/// </summary>
 	void Animate()
 	{
-		if ( !Renderer.IsValid() ) return;
+		if ( !Renderer.IsValid() || PlayingAction ) return;
 		_speeds ??= ActorLocomotion.Get( Renderer.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer.Model?.Name );
 		var agent = GetComponent<NavMeshAgent>();
 		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
@@ -212,6 +234,9 @@ sealed class OblivionCreatureNpc : BaseNpc
 			float animated = running ? run : walk;
 			if ( animated > 0 ) rate = Math.Clamp( _smoothedSpeed / animated, 0.5f, 3f );
 		}
+		// fighting, the hand-to-hand versions of the movement groups where it has them
+		if ( CombatTarget.IsValid() && !Fleeing && FindSequence( sequence ) is { } combatSequence ) sequence = combatSequence;
+		if ( _action is not null ) { _action = null; _sequence = null; } // an attack just ended: back to moving or standing
 		if ( _sequence != sequence && (_sequence is null || _sinceSequenceChange > 0.4f) )
 		{
 			Renderer.UseAnimGraph = false;

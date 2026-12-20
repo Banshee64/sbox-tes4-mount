@@ -105,6 +105,10 @@ static class ModelResources
 	{
 		"ImperialLegionSoldier", "ImperialLegionForester", "BanditHighwayman01", "ArenaFan1", "CreatureRat", "CreatureWolfTimber", "Martin", "UrielSeptim",
 		"CreatureMudCrab", "LL0ZombieVariant",
+		// approved in the creature sheet (2026-12-20): melee only, no weapons or magic
+		"CreatureBearBlack", "CreatureBearBrown", "CreatureBoar", "CreatureDeerBuck", "CreatureDeerDoe", "CreatureDog", "CreatureWolf",
+		"CreatureHorseBay", "CreatureHorseChestnut", "CreatureHorsePaint", "CreatureMountainLion", "CreatureOgre", "CreatureSheep",
+		"CreatureSheepRam", "CreatureTroll", "CreatureClannfear", "LL0ZombieDreadVariant", "LL0ZombieHeadlessVariant",
 	};
 
 	/// <summary>A name as a file name the NPC menu turns back into its title: lower case words joined by underscores.</summary>
