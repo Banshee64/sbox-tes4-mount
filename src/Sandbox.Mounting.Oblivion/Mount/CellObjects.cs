@@ -78,9 +78,41 @@ sealed class PreparedModel
 	public List<Part> Parts = new();
 	public List<LeafPart> Leaves = new();
 	public NifCollision Collision;
+	/// <summary>The collision's meshes and hulls already in s&amp;box units (made on the worker that decoded the model).</summary>
+	public (Vector3[] Positions, int[] Indices)[] CollisionMeshes;
+	public Vector3[][] CollisionHulls;
 	/// <summary>Its controllers and particle systems, when it has any that run (placed copies animate; browsing shows it at rest).</summary>
 	public PreparedAnimation Animation;
-	public bool HasCollision => Collision is { IsEmpty: false };
+	/// <summary>
+	/// Its vertex and collision data were dropped once its Model was built (placed copies share the Model); browsing a
+	/// stripped model decodes it again through <see cref="Redecode"/>.
+	/// </summary>
+	public bool Stripped;
+	public Func<PreparedModel> Redecode;
+	bool _hadCollision;
+	public bool HasCollision => _hadCollision || Collision is { IsEmpty: false };
+
+	/// <summary>Sets the collision and converts its meshes and hulls to s&amp;box units (any thread).</summary>
+	public void SetCollision( NifCollision collision )
+	{
+		Collision = collision;
+		if ( collision is null ) return;
+		CollisionMeshes = collision.Meshes.Select( m => (m.Positions.Select( OblivionUnits.ToSbox ).ToArray(), m.Indices) ).ToArray();
+		CollisionHulls = collision.Hulls.Select( h => h.Select( OblivionUnits.ToSbox ).ToArray() ).ToArray();
+	}
+
+	/// <summary>Drops what only building the Model needed, keeping what placing it reads (main thread, after the build).</summary>
+	public void Strip()
+	{
+		if ( Stripped || Animation is not null ) return;
+		_hadCollision = HasCollision;
+		foreach ( var part in Parts ) { part.Vertices = null; part.Indices = null; }
+		foreach ( var leaves in Leaves ) { leaves.Vertices = null; leaves.Indices = null; }
+		Collision = null;
+		CollisionMeshes = null;
+		CollisionHulls = null;
+		Stripped = true;
+	}
 	public bool IsEmpty => Parts.Count == 0 && Leaves.Count == 0 && !HasCollision && (Animation is null || Animation.Particles.Count == 0);
 	public bool IsDrawn => Parts.Count > 0 || Leaves.Count > 0;
 }
@@ -104,6 +136,7 @@ static class CellObjects
 	public const string ObjectTag = "oblivion_object";
 
 	static readonly ConcurrentDictionary<string, Lazy<PreparedModel>> _prepared = new( StringComparer.Ordinal );
+	static readonly ConcurrentDictionary<uint, Lazy<Dictionary<(int X, int Y), List<DistantInstance>>>> _distantLod = new();
 	static readonly Dictionary<string, Model> _models = new( StringComparer.Ordinal );
 	static readonly Dictionary<string, Material> _materials = new( StringComparer.Ordinal );
 	static BaseObjects _baseObjects;
@@ -115,21 +148,60 @@ static class CellObjects
 	public static int ModelCount => _models.Count;
 	public static int MaterialCount => _materials.Count;
 
+	/// <summary>Every cache, as the mount shuts down.</summary>
 	public static void Release()
 	{
-		_prepared.Clear();
-		_models.Clear();
-		_materials.Clear();
-		AnimatedMaterials.Release();
-		OblivionNifAnimator.Release();
+		ReleaseWorld();
 		lock ( _indexLock )
 		{
 			_baseObjects = null;
 			_soundSources = null;
 			_trees = null;
-			_persistent.Clear();
 		}
 	}
+
+	/// <summary>
+	/// The world's caches, once no world is streaming (the last terrain streamer went): prepared models, built models and
+	/// materials, animated materials, the particle pool and the per-world reference and LOD indexes. Anything still placed
+	/// keeps its own references; the base-record indexes stay, as browsing uses them too.
+	/// </summary>
+	public static void ReleaseWorld()
+	{
+		_prepared.Clear();
+		_distantLod.Clear();
+		_models.Clear();
+		_materials.Clear();
+		AnimatedMaterials.Release();
+		OblivionNifAnimator.Release();
+		lock ( _indexLock )
+			_persistent.Clear();
+	}
+
+	/// <summary>Oblivion.esm's TREE records, read once (any thread; shared with <see cref="DistantTrees"/>).</summary>
+	public static Dictionary<uint, TreeRecord> TreesOf( OblivionMount mount )
+	{
+		lock ( _indexLock )
+			return _trees ??= Trees.Read( mount.Master );
+	}
+
+	/// <summary>
+	/// Every cell's distant instances from the worldspace's DistantLOD .lod files, read once for both distant objects and
+	/// distant trees (any thread).
+	/// </summary>
+	public static Dictionary<(int X, int Y), List<DistantInstance>> DistantInstancesOf( OblivionMount mount, WorldCells cells ) =>
+		_distantLod.GetOrAdd( cells.World.FormId, id => new Lazy<Dictionary<(int X, int Y), List<DistantInstance>>>( () =>
+		{
+			var result = new Dictionary<(int X, int Y), List<DistantInstance>>();
+			foreach ( var cell in cells.Cells )
+			{
+				var path = DistantLod.PathFor( cells.World.EditorId, cell.X, cell.Y );
+				if ( !mount.Archives.TryGet( path, out _ ) )
+					continue;
+				try { result[(cell.X, cell.Y)] = DistantLod.Read( mount.Archives.Read( path ) ); }
+				catch ( Exception e ) { OblivionLog.Error( path, e ); }
+			}
+			return result;
+		} ) ).Value;
 
 	static (BaseObjects Bases, PersistentReferences Persistent) Index( OblivionMount mount, WorldCells cells )
 	{
@@ -143,8 +215,8 @@ static class CellObjects
 		}
 	}
 
-	/// <summary>Reads a cell's references and decodes the models they need (any thread).</summary>
-	public static PreparedObjects Prepare( OblivionMount mount, WorldCells cells, CellEntry cell )
+	/// <summary>Reads a cell's references and decodes the models they need (any thread); stops when <paramref name="token"/> is cancelled.</summary>
+	public static PreparedObjects Prepare( OblivionMount mount, WorldCells cells, CellEntry cell, System.Threading.CancellationToken token = default )
 	{
 		var (bases, persistent) = Index( mount, cells );
 		var references = new List<PlacedReference>();
@@ -158,6 +230,7 @@ static class CellObjects
 		var result = new PreparedObjects();
 		foreach ( var reference in references )
 		{
+			token.ThrowIfCancellationRequested();
 			if ( soundSources.TryGetValue( reference.BaseFormId, out var source ) && persistent.StartsEnabled( reference )
 				&& OblivionActors.Sounds.TryGetValue( source.Sound, out var sound ) )
 				result.Sounds.Add( (reference, source, sound) );
@@ -189,14 +262,8 @@ static class CellObjects
 	{
 		var (bases, _) = Index( mount, cells );
 		var result = new Dictionary<(int X, int Y), List<(DistantInstance, BaseObject, PreparedModel)>>();
-		foreach ( var cell in cells.Cells )
+		foreach ( var (key, instances) in DistantInstancesOf( mount, cells ) )
 		{
-			var path = DistantLod.PathFor( cells.World.EditorId, cell.X, cell.Y );
-			if ( !mount.Archives.TryGet( path, out _ ) )
-				continue;
-			List<DistantInstance> instances;
-			try { instances = DistantLod.Read( mount.Archives.Read( path ) ); }
-			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {path}: {e.Message}" ); continue; }
 			foreach ( var instance in instances )
 			{
 				if ( !bases.TryGet( instance.BaseFormId, out var baseObject ) || baseObject.Kind == BaseKind.Tree || baseObject.Model is null )
@@ -205,8 +272,8 @@ static class CellObjects
 				var model = far is null ? null : GetPrepared( mount, far );
 				if ( model is null || model.Parts.Count == 0 )
 					continue;
-				if ( !result.TryGetValue( (cell.X, cell.Y), out var list ) )
-					result[(cell.X, cell.Y)] = list = new();
+				if ( !result.TryGetValue( key, out var list ) )
+					result[key] = list = new();
 				list.Add( (instance, baseObject, model) );
 			}
 		}
@@ -222,7 +289,7 @@ static class CellObjects
 	static PreparedModel GetPreparedTree( OblivionMount mount, TreeRecord tree, uint seed )
 	{
 		var key = $"{tree.SpeedTreePath}#{seed}";
-		return _prepared.GetOrAdd( key, k => new Lazy<PreparedModel>( () => PrepareTree( mount, tree, seed, k ) ) ).Value;
+		return _prepared.GetOrAdd( key, k => new Lazy<PreparedModel>( () => WithRedecode( PrepareTree( mount, tree, seed, k ), () => PrepareTree( mount, tree, seed, k ) ) ) ).Value;
 	}
 
 	static PreparedModel PrepareTree( OblivionMount mount, TreeRecord tree, uint seed, string key )
@@ -264,7 +331,7 @@ static class CellObjects
 					? "textures\\trees\\branches\\" + System.IO.Path.ChangeExtension( name, ".dds" ).ToLowerInvariant()
 					: null;
 				string barkNormal = bark is null ? null : bark[..^4] + "_n.dds";
-				prepared.Parts.Add( new PreparedModel.Part
+				var part = new PreparedModel.Part
 				{
 					Vertices = vertices,
 					Indices = indices,
@@ -273,7 +340,10 @@ static class CellObjects
 					NormalMap = barkNormal is not null && mount.Archives.TryGet( barkNormal, out _ ) ? barkNormal : null,
 					VertexColors = true,
 					Alpha = 1,
-				} );
+				};
+				mount.PrefetchDds( part.Texture );
+				mount.PrefetchDds( part.NormalMap );
+				prepared.Parts.Add( part );
 			}
 
 			// Leaves: LOD 0's cards as the game uploads them (BSTreeModel::CreateLeafGeometry), each vertex given its corner
@@ -310,23 +380,24 @@ static class CellObjects
 					Bounds = new BBox( bounds.Mins - reach, bounds.Maxs + reach ),
 					Texture = leafTexture,
 				} );
+				mount.PrefetchDds( leafTexture );
 			}
 			// Collision (BSTreeModel::InitFromBase): the tree's collision model when it has one, else for a trunk over 64 units
 			// bhkUtilFunctions::CreateTree( trunk height, trunk width / 2 ): taken as an upright capsule up the trunk
 			if ( mount.Archives.TryGet( tree.CollisionModel, out _ ) )
-				prepared.Collision = NifModel.Build( NifFile.Read( mount.Archives.Read( tree.CollisionModel ) ) ).Collision;
+				prepared.SetCollision( NifModel.Build( NifFile.Read( mount.Archives.Read( tree.CollisionModel ) ) ).Collision );
 			else if ( geometry.TrunkLength > 64 && geometry.TrunkWidth > 0 )
 			{
 				float radius = geometry.TrunkWidth * 0.5f;
 				var collision = new NifCollision();
 				collision.Capsules.Add( (new NVector3( 0, 0, radius ), new NVector3( 0, 0, MathF.Max( geometry.TrunkLength - radius, radius ) ), radius) );
-				prepared.Collision = collision;
+				prepared.SetCollision( collision );
 			}
 			return prepared;
 		}
 		catch ( Exception e )
 		{
-			Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: tree {tree.EditorId} ({key}): {e.Message}" );
+			OblivionLog.Error( $"tree {tree.EditorId} ({key})", e );
 			return null;
 		}
 	}
@@ -339,7 +410,8 @@ static class CellObjects
 				return null;
 			var nif = NifFile.Read( mount.Archives.Read( path ) );
 			var model = NifModel.Build( nif );
-			var prepared = new PreparedModel { Path = path, Collision = model.Collision };
+			var prepared = new PreparedModel { Path = path };
+			prepared.SetCollision( model.Collision );
 			foreach ( var part in model.Parts )
 				prepared.Parts.Add( PreparePart( mount, part ) );
 			if ( NifScene.Build( nif ) is { IsAnimated: true } scene )
@@ -348,7 +420,7 @@ static class CellObjects
 		}
 		catch ( Exception e )
 		{
-			Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {path}: {e.Message}" );
+			OblivionLog.Error( path, e );
 			return null;
 		}
 	}
@@ -363,7 +435,7 @@ static class CellObjects
 		foreach ( var part in NifModel.Build( nif, null, scene.Pivots ).Parts )
 		{
 			var prepared = PreparePart( mount, part, animated: true );
-			Animate( prepared, path, scene, part );
+			Animate( mount, prepared, path, scene, part );
 			if ( part.Pivot < 0 )
 				animation.Static.Add( prepared );
 			else
@@ -383,15 +455,19 @@ static class CellObjects
 			prepared.AlphaTest = surface.AlphaTest;
 			prepared.AlphaBlend = surface.AlphaBlend && !prepared.Additive;
 			prepared.TwoSided = true;
-			Animate( prepared, path, scene, surface );
+			Animate( mount, prepared, path, scene, surface );
 			animation.Particles.Add( (system, prepared) );
 		}
 		return animation;
 	}
 
-	static void Animate( PreparedModel.Part prepared, string path, NifScene scene, NifMeshPart part )
+	static void Animate( OblivionMount mount, PreparedModel.Part prepared, string path, NifScene scene, NifMeshPart part )
 	{
 		prepared.TextureAnimation = scene.Textures.FirstOrDefault( t => t.Property == part.TexturingProperty );
+		if ( prepared.TextureAnimation?.Flip is { } flip )
+			foreach ( var source in flip.Sources )
+				if ( source is not null && mount.Archives.TryGet( source, out _ ) )
+					mount.PrefetchDds( source );
 		prepared.MaterialAnimation = scene.Materials.FirstOrDefault( m => m.Property == part.MaterialProperty );
 		if ( prepared.TextureAnimation is not null || prepared.MaterialAnimation is not null )
 			prepared.AnimatedKey = $"{path}|{prepared.TextureAnimation?.Property}|{prepared.MaterialAnimation?.Property}";
@@ -409,6 +485,9 @@ static class CellObjects
 		}
 		prepared.Texture = part.Texture is { } t && mount.Archives.TryGet( t, out _ ) ? t : null;
 		prepared.NormalMap = normalMap;
+		// decoded here, off the main thread, which then only uploads them
+		mount.PrefetchDds( prepared.Texture );
+		mount.PrefetchDds( prepared.NormalMap );
 		prepared.VertexColors = part.VertexColors && part.Colors?.Length == part.Positions?.Length;
 		// A blended part that writes depth (Gamebryo's default, the thatch eaves' stacked layers) can't be drawn so in
 		// s&box, whose translucent surfaces never write depth: draw it as a cutout at the engine's default cutoff instead.
@@ -523,7 +602,7 @@ static class CellObjects
 					stillCollider.Static = true;
 				}
 			}
-			var animator = AddHidden<OblivionNifAnimator>( go );
+			var animator = StreamerWatcher.AddHidden<OblivionNifAnimator>( go );
 			animator.Setup( mount, prepared, ( key, parts ) => GetPartsModel( mount, key, parts, null ), part => GetMaterial( mount, part, particle: true ), (int)reference.FormId );
 			return go;
 		}
@@ -539,32 +618,13 @@ static class CellObjects
 		return go;
 	}
 
-	/// <summary>A component of the mount's own, added hidden and never saved (its type isn't in the TypeLibrary).</summary>
-	static T AddHidden<T>( GameObject go ) where T : Component, new()
-	{
-		var deserializing = (go.Flags & GameObjectFlags.Deserializing) != 0;
-		go.Flags |= GameObjectFlags.Deserializing;
-		T component;
-		try
-		{
-			component = go.Components.Create<T>( false );
-		}
-		finally
-		{
-			if ( !deserializing )
-				go.Flags &= ~GameObjectFlags.Deserializing;
-		}
-		component.Flags |= ComponentFlags.Hidden | ComponentFlags.NotSaved | ComponentFlags.NotNetworked;
-		component.Enabled = true;
-		return component;
-	}
-
 	/// <summary>A shared model of some of a prepared model's parts (and collision), built once per key (main thread).</summary>
 	static Model GetPartsModel( OblivionMount mount, string key, List<PreparedModel.Part> parts, NifCollision collision )
 	{
 		if ( _models.TryGetValue( key, out var existing ) )
 			return existing;
-		var subset = new PreparedModel { Path = key, Parts = parts, Collision = collision };
+		var subset = new PreparedModel { Path = key, Parts = parts };
+		subset.SetCollision( collision );
 		var model = BuildModel( mount, subset, $"oblivion/{key.Replace( '\\', '/' ).Replace( '#', '_' )}.vmdl" );
 		_models[key] = model;
 		return model;
@@ -590,11 +650,14 @@ static class CellObjects
 
 	/// <summary>A model in the archives decoded for browsing (any thread): null when it can't be read or draws nothing.</summary>
 	public static PreparedModel PrepareForBrowsing( OblivionMount mount, string archivePath ) =>
-		GetPreparedPath( mount, archivePath ) is { IsDrawn: true } model ? model : null;
+		Full( GetPreparedPath( mount, archivePath ) ) is { IsDrawn: true } model ? model : null;
 
 	/// <summary>A TREE grown with its first seed, for browsing (any thread).</summary>
 	public static PreparedModel PrepareTreeForBrowsing( OblivionMount mount, TreeRecord tree ) =>
-		GetPreparedTree( mount, tree, tree.Seeds.Length > 0 ? tree.Seeds[0] : 0 ) is { IsDrawn: true } model ? model : null;
+		Full( GetPreparedTree( mount, tree, tree.Seeds.Length > 0 ? tree.Seeds[0] : 0 ) ) is { IsDrawn: true } model ? model : null;
+
+	/// <summary>A prepared model with its vertex data: decoded again (uncached) when the world's copy was stripped.</summary>
+	static PreparedModel Full( PreparedModel prepared ) => prepared is { Stripped: true } ? prepared.Redecode?.Invoke() : prepared;
 
 	/// <summary>
 	/// Builds a prepared model as a mounted resource named <paramref name="name"/> (main thread). One the game gives no
@@ -603,6 +666,9 @@ static class CellObjects
 	/// </summary>
 	public static Model BuildForBrowsing( OblivionMount mount, PreparedModel prepared, string name )
 	{
+		// stripped between its decode and now (a world cell built the same model): decode it again
+		if ( prepared.Stripped && (prepared = Full( prepared )) is null )
+			return null;
 		if ( prepared.HasCollision )
 			return BuildModel( mount, prepared, name );
 		var points = prepared.Parts.SelectMany( p => p.Indices.Select( i => p.Vertices[i].Position ) )
@@ -612,14 +678,22 @@ static class CellObjects
 	}
 
 	static PreparedModel GetPreparedPath( OblivionMount mount, string archivePath ) =>
-		_prepared.GetOrAdd( archivePath, p => new Lazy<PreparedModel>( () => PrepareModel( mount, p ) ) ).Value;
+		_prepared.GetOrAdd( archivePath, p => new Lazy<PreparedModel>( () => WithRedecode( PrepareModel( mount, p ), () => PrepareModel( mount, p ) ) ) ).Value;
+
+	static PreparedModel WithRedecode( PreparedModel prepared, Func<PreparedModel> redecode )
+	{
+		if ( prepared is not null ) prepared.Redecode = redecode;
+		return prepared;
+	}
 
 	static Model GetModel( OblivionMount mount, PreparedModel prepared )
 	{
 		if ( _models.TryGetValue( prepared.Path, out var existing ) )
 			return existing;
+		if ( prepared.Stripped ) return null; // its Model was dropped with the world's caches; the next decode builds it again
 		var model = BuildModel( mount, prepared, $"oblivion/{prepared.Path.Replace( '\\', '/' )}.vmdl" );
 		_models[prepared.Path] = model;
+		prepared.Strip(); // placed copies only need the Model now
 		return model;
 	}
 
@@ -646,10 +720,10 @@ static class CellObjects
 		if ( prepared.Collision is { } collision )
 		{
 			const float s = OblivionUnits.Scale;
-			foreach ( var (positions, indices) in collision.Meshes )
-				builder.AddCollisionMesh( positions.Select( OblivionUnits.ToSbox ).ToArray(), indices );
-			foreach ( var hull in collision.Hulls )
-				builder.AddCollisionHull( hull.Select( OblivionUnits.ToSbox ).ToArray() );
+			foreach ( var (positions, indices) in prepared.CollisionMeshes ?? collision.Meshes.Select( m => (m.Positions.Select( OblivionUnits.ToSbox ).ToArray(), m.Indices) ).ToArray() )
+				builder.AddCollisionMesh( positions, indices );
+			foreach ( var hull in prepared.CollisionHulls ?? collision.Hulls.Select( h => h.Select( OblivionUnits.ToSbox ).ToArray() ).ToArray() )
+				builder.AddCollisionHull( hull );
 			foreach ( var (center, half, rotation) in collision.Boxes )
 				builder.AddCollisionBox( new Vector3( half.X, half.Y, half.Z ) * s, OblivionUnits.ToSbox( center ), new Rotation( rotation.X, rotation.Y, rotation.Z, rotation.W ) );
 			foreach ( var (center, radius) in collision.Spheres )

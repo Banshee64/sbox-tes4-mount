@@ -36,6 +36,19 @@ static class StreamerWatcher
 			_timer?.Dispose();
 			_timer = null;
 		}
+		// nothing of the mount's session is kept (the next mount starts afresh)
+		MainThread.Queue( () =>
+		{
+			_lastActive = null;
+			_menuDone.Clear();
+			_menuTries.Clear();
+			_skyGaveUp.Clear();
+			_skyLooks.Clear();
+			_skyFailed = false;
+			_scanFailures = 0;
+			_scenes = new();
+			MenuBarBridge.Reset();
+		} );
 	}
 
 	static long _queuedAt;
@@ -73,6 +86,8 @@ static class StreamerWatcher
 
 		var log = Sandbox.Internal.GlobalGameNamespace.Log;
 		var scenes = LiveScenes();
+		foreach ( var scene in scenes )
+			if ( scene is not null && scene.IsValid() ) Info( scene ).Scanned = true;
 
 		foreach ( var scene in scenes )
 		{
@@ -115,7 +130,7 @@ static class StreamerWatcher
 		{
 			try
 			{
-				if ( FindWorldRoot( scene ) is null && !MenuBarBridge.HasMenuBar( scene ) )
+				if ( FindWorldRoot( scene ) is null && !HasMenuBar( scene ) )
 				{
 					// not a game scene (yet): look again for a while, then leave it be (effect scenes and the like)
 					var n = _skyLooks.GetValueOrDefault( scene ) + 1;
@@ -131,17 +146,50 @@ static class StreamerWatcher
 				_skyFailed = true;
 			}
 		}
+		// scenes that are gone are forgotten
 		_skyGaveUp.RemoveWhere( s => !s.IsValid() );
+		_menuDone.RemoveWhere( s => !s.IsValid() );
 		foreach ( var gone in _skyLooks.Keys.Where( s => !s.IsValid() ).ToList() ) _skyLooks.Remove( gone );
+		foreach ( var gone in _menuTries.Keys.Where( s => !s.IsValid() ).ToList() ) _menuTries.Remove( gone );
+		if ( _lastActive is not null && !_lastActive.IsValid() ) _lastActive = null;
 
 		// Diagnostics: whenever the active scene changes, say what it holds.
 		var active = Game.ActiveScene;
 		if ( active is not null && active.IsValid() && !ReferenceEquals( active, _lastActive ) )
 		{
 			_lastActive = active;
-			var roots = string.Join( ", ", active.Children.Take( 12 ).Select( c => c.Name ) );
-			log.Info( $"Oblivion: active scene '{active.Name}' (in live list: {scenes.Contains( active )}, {scenes.Count} live scenes), world root found: {FindWorldRoot( active )?.Name ?? "no"}; top objects: {roots}" );
+			if ( OblivionLog.DebugEnabled )
+			{
+				var roots = string.Join( ", ", active.Children.Take( 12 ).Select( c => c.Name ) );
+				OblivionLog.Debug( $"active scene '{active.Name}' (in live list: {scenes.Contains( active )}, {scenes.Count} live scenes), world root found: {FindWorldRoot( active )?.Name ?? "no"}; top objects: {roots}" );
+			}
 		}
+	}
+
+	/// <summary>What the watcher has found out about a scene, kept as long as the scene is.</summary>
+	sealed class SceneInfo
+	{
+		public GameObject WorldRoot;
+		/// <summary>The name walk for a world root without its tag has been done (once per scene, on a watcher scan).</summary>
+		public bool NameWalked;
+		/// <summary>When the tag was last looked for while no root was found.</summary>
+		public double LookedAt = double.NegativeInfinity;
+		/// <summary>Set once the watcher has scanned the scene (so the name walk runs on a loaded scene, not a half-built one).</summary>
+		public bool Scanned;
+		public bool HasMenuBar;
+	}
+
+	static System.Runtime.CompilerServices.ConditionalWeakTable<Scene, SceneInfo> _scenes = new();
+
+	static SceneInfo Info( Scene scene ) => _scenes.GetValue( scene, _ => new SceneInfo() );
+
+	/// <summary>Whether a scene has the game's settings bar; once found it is remembered.</summary>
+	static bool HasMenuBar( Scene scene )
+	{
+		var info = Info( scene );
+		if ( !info.HasMenuBar )
+			info.HasMenuBar = MenuBarBridge.HasMenuBar( scene );
+		return info.HasMenuBar;
 	}
 
 	static Scene _lastActive;
@@ -170,7 +218,7 @@ static class StreamerWatcher
 			if ( go is null )
 			{
 				_menuTries[scene] = 0;
-				log.Info( $"Oblivion: sky setting added to scene '{scene.Name}'" );
+				OblivionLog.Debug( $"sky setting added to scene '{scene.Name}'" );
 				go = new GameObject( true, OblivionSkyController.ObjectName );
 				go.Flags |= GameObjectFlags.Hidden | GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked;
 				try { AddHidden<OblivionSkyController>( go ); }
@@ -178,13 +226,13 @@ static class StreamerWatcher
 			}
 			int tries = _menuTries[scene] = _menuTries.GetValueOrDefault( scene ) + 1;
 			if ( tries == 1 || tries % 10 == 0 )
-				log.Info( $"Oblivion: settings menu, try {tries} in scene '{scene.Name}'" );
+				OblivionLog.Debug( $"settings menu, try {tries} in scene '{scene.Name}'" );
 
 			try
 			{
 				if ( MenuBarBridge.ListenerFor( scene ) is { } listener )
 				{
-					typeof( StreamerWatcher ).GetMethod( nameof( AddHidden ), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic )
+					typeof( StreamerWatcher ).GetMethod( nameof( AddHidden ), System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public )
 						.MakeGenericMethod( listener ).Invoke( null, [go] );
 					MenuBarBridge.RebuildSettingsBars( scene );
 					_menuDone.Add( scene );
@@ -200,9 +248,11 @@ static class StreamerWatcher
 		}
 	}
 
-	/// <summary>Oblivion creatures and characters spawned with no sequence playing loop their idle, as the game's actors do.</summary>
-	/// <summary>Whether a scene is an Oblivion world the terrain streamer runs (it builds the navmesh around loaded cells).</summary>
-	public static bool IsOblivionWorld( Scene scene ) => scene is not null && FindWorldRoot( scene ) is not null;
+	/// <summary>
+	/// Whether a scene is an Oblivion world the terrain streamer runs (it builds the navmesh around loaded cells). Cheap
+	/// enough to call every frame: the answer is kept per scene.
+	/// </summary>
+	public static bool IsOblivionWorld( Scene scene ) => scene is not null && scene.IsValid() && FindWorldRoot( scene ) is not null;
 
 	/// <summary>Gives each spawned Oblivion creature its brain: hidden and unsaved, as mount component types don't survive saving.</summary>
 	static void AttachCreatureBrains( Scene scene )
@@ -216,6 +266,7 @@ static class StreamerWatcher
 		}
 	}
 
+	/// <summary>Oblivion creatures and characters spawned with no sequence playing loop their idle, as the game's actors do.</summary>
 	static void StartIdles( Scene scene )
 	{
 		foreach ( var renderer in scene.GetAllComponents<SkinnedModelRenderer>() )
@@ -256,16 +307,36 @@ static class StreamerWatcher
 		return result.Where( s => s is not null ).Distinct().ToList();
 	}
 
-	/// <summary>The Oblivion world root of a scene: by tag, else by its name (<c>EditorId FormID</c>) anywhere in the tree.</summary>
-	static GameObject FindWorldRoot( Scene scene ) =>
-		scene.FindAllWithTag( WorldTag ).FirstOrDefault()
-		?? scene.GetAllObjects( false ).FirstOrDefault( o => o.Name.StartsWith( "Tamriel ", StringComparison.Ordinal ) );
+	/// <summary>
+	/// The Oblivion world root of a scene: by tag, else by its name (<c>EditorId FormID</c>) anywhere in the tree. Kept per
+	/// scene once found; while none is, the tag is looked for at most twice a second and the name walk (every object in
+	/// the scene) runs once per scene, on the first watcher scan.
+	/// </summary>
+	static GameObject FindWorldRoot( Scene scene )
+	{
+		var info = Info( scene );
+		if ( info.WorldRoot is { } root && root.IsValid() && root.Scene == scene )
+			return root;
+		info.WorldRoot = null;
+		double now = RealTime.Now;
+		if ( now - info.LookedAt < 0.5 && (info.NameWalked || !info.Scanned) )
+			return null;
+		info.LookedAt = now;
+		root = scene.FindAllWithTag( WorldTag ).FirstOrDefault();
+		if ( root is null && !info.NameWalked && info.Scanned )
+		{
+			info.NameWalked = true;
+			root = scene.GetAllObjects( false ).FirstOrDefault( o => o.Name.StartsWith( "Tamriel ", StringComparison.Ordinal ) );
+		}
+		info.WorldRoot = root;
+		return root;
+	}
 
 	/// <summary>
 	/// Adds a hidden, unsaved, unnetworked component. Creating it as if deserializing keeps the game's type library, which
 	/// doesn't know mount types, from looking it up.
 	/// </summary>
-	static T AddHidden<T>( GameObject go ) where T : Component, new()
+	internal static T AddHidden<T>( GameObject go ) where T : Component, new()
 	{
 		var deserializing = (go.Flags & GameObjectFlags.Deserializing) != 0;
 		go.Flags |= GameObjectFlags.Deserializing;

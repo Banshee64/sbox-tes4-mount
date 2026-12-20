@@ -12,25 +12,54 @@ namespace Sandbox.Mounting.Oblivion;
 /// <summary>
 /// The path grids of the loaded cells near the player, in s&amp;box units: the Oblivion layer on top of the navmesh.
 /// Creatures choose where to go from these hand-placed points, as the game's wander packages do, and walk there on the
-/// navmesh. Empty outside Tamriel, where creatures wander anywhere on the navmesh instead.
+/// navmesh. Empty outside Tamriel, where creatures wander anywhere on the navmesh instead. A grid is converted on a worker
+/// (<see cref="Convert"/>) and published on the main thread by the streamer that loaded its cell, which takes its grids
+/// away again as the cells unload or it goes (<see cref="Clear(object)"/>).
 /// </summary>
 static class PathGridStore
 {
-	sealed record Grid( Vector3[] Points, int[][] Links, (int Point, Vector3 Target)[] External );
+	internal sealed record Grid( Vector3[] Points, int[][] Links, (int Point, Vector3 Target)[] External )
+	{
+		/// <summary>The streamer that published it.</summary>
+		public object Owner { get; set; }
+	}
 
 	static readonly ConcurrentDictionary<(int X, int Y), Grid> _grids = new();
 
 	public static int Count => _grids.Count;
 
-	public static void Load( (int X, int Y) cell, PathGrid grid )
+	/// <summary>A cell's path grid in s&amp;box units (any thread); null when it has no points.</summary>
+	public static Grid Convert( PathGrid grid )
 	{
-		if ( grid is null || grid.Points.Length == 0 ) return;
-		_grids[cell] = new Grid( grid.Points.Select( OblivionUnits.ToSbox ).ToArray(), grid.Links,
+		if ( grid is null || grid.Points.Length == 0 ) return null;
+		return new Grid( grid.Points.Select( OblivionUnits.ToSbox ).ToArray(), grid.Links,
 			grid.External.Select( e => (e.Point, OblivionUnits.ToSbox( e.Target )) ).ToArray() );
 	}
 
-	public static void Unload( (int X, int Y) cell ) => _grids.TryRemove( cell, out _ );
+	/// <summary>Makes a converted grid the cell's (main thread, by the streamer whose cell it is).</summary>
+	public static void Publish( object owner, (int X, int Y) cell, Grid grid )
+	{
+		if ( grid is null ) return;
+		grid.Owner = owner;
+		_grids[cell] = grid;
+	}
 
+	/// <summary>Takes away a cell's grid, if <paramref name="owner"/> published it.</summary>
+	public static void Unload( object owner, (int X, int Y) cell )
+	{
+		if ( _grids.TryGetValue( cell, out var grid ) && ReferenceEquals( grid.Owner, owner ) )
+			_grids.TryRemove( new KeyValuePair<(int X, int Y), Grid>( cell, grid ) );
+	}
+
+	/// <summary>Takes away every grid <paramref name="owner"/> published.</summary>
+	public static void Clear( object owner )
+	{
+		foreach ( var (cell, grid) in _grids )
+			if ( ReferenceEquals( grid.Owner, owner ) )
+				_grids.TryRemove( new KeyValuePair<(int X, int Y), Grid>( cell, grid ) );
+	}
+
+	/// <summary>Every grid (the mount shutting down).</summary>
 	public static void Clear() => _grids.Clear();
 
 	/// <summary>The nearest point to <paramref name="position"/> within <paramref name="range"/>, in the cell grids around it.</summary>

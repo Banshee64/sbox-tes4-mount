@@ -92,7 +92,7 @@ internal static class OblivionSky
 		var weather = WeatherOf( mount, climate );
 		if ( climate is null || weather is null )
 		{
-			Sandbox.Internal.GlobalGameNamespace.Log.Warning( "Oblivion: no climate or weather for the sky; lights left at defaults" );
+			OblivionLog.Info( "no climate or weather for the sky; lights left at defaults" );
 			return;
 		}
 		var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ) );
@@ -150,16 +150,59 @@ internal static class OblivionSky
 			return _assets ??= new SkyAssets( path => mount.Archives?.Read( path ) );
 	}
 
-	/// <summary>Gives a scene's sky box the baked Oblivion sky at <see cref="Hour"/> (created once; main thread).</summary>
-	public static void ApplySky( OblivionMount mount, SkyBox2D box, uint worldFormId )
+	static System.Threading.Tasks.Task<byte[]> _bake;
+	static (Weather Weather, Climate Climate) _bakeFor;
+	static System.Diagnostics.Stopwatch _bakeWatch;
+	static bool _bakeFailed;
+
+	/// <summary>
+	/// Gives a scene's sky box the baked Oblivion sky at <see cref="Hour"/> (main thread). The sky is baked once, on a
+	/// worker: until it is ready this starts or checks the bake and returns false, so the caller asks again next frame.
+	/// </summary>
+	public static bool ApplySky( OblivionMount mount, SkyBox2D box, uint worldFormId )
 	{
+		Material material;
 		lock ( _lock )
-			_material ??= CreateSkyMaterial( mount, worldFormId );
-		if ( _material is not null )
 		{
-			box.SkyMaterial = _material;
+			if ( _material is null && !_bakeFailed )
+			{
+				if ( _bake is null )
+				{
+					var climate = ClimateOf( mount, worldFormId );
+					var weather = WeatherOf( mount, climate );
+					if ( climate is null || weather is null )
+					{
+						_bakeFailed = true;
+						return true; // nothing to bake: the box keeps what it has
+					}
+					var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ) );
+					_bakeFor = (weather, climate);
+					_bakeWatch = System.Diagnostics.Stopwatch.StartNew();
+					_bake = mount.RunWorker( _ => Bake( mount, weather, climate, state ) );
+				}
+				if ( !_bake.IsCompleted )
+					return false;
+				var done = _bake;
+				_bake = null;
+				if ( done.IsCompletedSuccessfully )
+				{
+					_material = CreateMaterial( "oblivion_sky", CreateCube( done.Result, "oblivion/sky" ) );
+					OblivionLog.Info( $"baked the {_bakeFor.Weather.EditorId} sky at {Hour:0.##}h ({CubeSize}² faces) in {_bakeWatch.ElapsedMilliseconds} ms" );
+				}
+				else
+				{
+					_bakeFailed = true;
+					if ( done.Exception is { } e ) OblivionLog.Error( "couldn't bake the sky", e );
+				}
+			}
+			material = _material;
+		}
+		if ( material is not null )
+		{
+			box.SkyMaterial = material;
 			box.SkyIndirectLighting = true;
 		}
+		return true;
 	}
 
 	public static void Release()
@@ -168,6 +211,8 @@ internal static class OblivionSky
 		{
 			_material = null;
 			_assets = null;
+			_bake = null;
+			_bakeFailed = false;
 		}
 	}
 
@@ -213,18 +258,5 @@ internal static class OblivionSky
 	{
 		material.Set( "g_tSkyTexture", cube );
 		material.Set( "SkyTexture", cube );
-	}
-
-	static Material CreateSkyMaterial( OblivionMount mount, uint worldFormId )
-	{
-		var climate = ClimateOf( mount, worldFormId );
-		var weather = WeatherOf( mount, climate );
-		if ( climate is null || weather is null )
-			return null;
-		var watch = System.Diagnostics.Stopwatch.StartNew();
-		var state = SkyState.At( weather, climate, Hour, InitialDaysPassed( mount ) );
-		var material = CreateMaterial( "oblivion_sky", CreateCube( Bake( mount, weather, climate, state ), "oblivion/sky" ) );
-		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: baked the {weather.EditorId} sky at {Hour:0.##}h ({CubeSize}² faces) in {watch.ElapsedMilliseconds} ms" );
-		return material;
 	}
 }
