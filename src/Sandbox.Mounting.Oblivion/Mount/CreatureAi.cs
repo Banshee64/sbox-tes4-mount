@@ -61,6 +61,8 @@ sealed class OblivionCreatureNpc : BaseNpc
 		_sinceStart = 0;
 		_home = WorldPosition;
 		Renderer ??= GameObject.GetComponentInChildren<SkinnedModelRenderer>();
+		// a prefab normally wires these by reference; this component is added at runtime, so it finds them itself
+		Animation ??= GetComponent<AnimationLayer>();
 		if ( GetComponent<NavigationLayer>() is { } navigation ) SetMovement( navigation );
 		// a map that has no navmesh of its own gets one (Tamriel's streamer builds tiles around loaded cells instead)
 		if ( !Scene.NavMesh.IsEnabled && !StreamerWatcher.IsOblivionWorld( Scene ) )
