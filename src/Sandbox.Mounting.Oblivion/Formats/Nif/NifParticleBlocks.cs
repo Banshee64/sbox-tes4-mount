@@ -20,6 +20,14 @@ public sealed class NifPSysData : NifBlock
 	public bool HasRotationSpeeds { get; internal set; }
 	public bool HasSizes { get; internal set; }
 	public bool HasColors { get; internal set; }
+	/// <summary>NiMeshPSysData: the node whose children are the meshes drawn as the particles, else -1 (sprite particles).</summary>
+	public int ParticleMeshes { get; internal set; } = -1;
+}
+
+/// <summary>NiPSysMeshUpdateModifier: the meshes mesh particles are drawn with, updated by particle age (read, not simulated).</summary>
+public sealed class NifPSysMeshUpdateModifier : NifPSysModifier
+{
+	public int[] Meshes { get; internal set; } = [];
 }
 
 /// <summary>An NiPSysModifier: its name (controllers find it by name), the order it runs in, its system and whether it's active.</summary>

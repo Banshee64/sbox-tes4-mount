@@ -234,9 +234,10 @@ public sealed class NifModel
 		switch ( obj )
 		{
 			case NifNode node:
+				string[] below = null; // the children's ancestors, shared by them all
 				foreach ( int child in node.Children )
 					if ( blocks.TryGetValue( child, out var next ) && next is NifAVObject av )
-						Walk( blocks, av, world, draw, pivot, properties, depth + 1, false, [.. ancestors, node.Name ?? ""] );
+						Walk( blocks, av, world, draw, pivot, properties, depth + 1, false, below ??= [.. ancestors, node.Name ?? ""] );
 				break;
 			case NifGeometry geometry when blocks.TryGetValue( geometry.DataRef, out var d ) && d is NifGeometryData data:
 				int before = Parts.Count;
@@ -250,8 +251,11 @@ public sealed class NifModel
 		}
 	}
 
-	/// <summary>Poses a skinned part's vertices by its bones and keeps each vertex's four strongest influences.</summary>
-	void Skin( NifMeshPart part, Dictionary<int, NifBlock> blocks, NifSkinInstance skin, NifSkinData skinData, NifGeometryData data )
+	/// <summary>
+	/// Poses a skinned part's vertices by its bones and keeps each vertex's four strongest influences. Vertices no bone
+	/// moves stay where <paramref name="world"/> puts them.
+	/// </summary>
+	void Skin( NifMeshPart part, Dictionary<int, NifBlock> blocks, NifSkinInstance skin, NifSkinData skinData, NifGeometryData data, Transform world )
 	{
 		int bones = skin.Bones.Length, count = data.Vertices.Length;
 		part.Bones = new string[bones];
@@ -267,32 +271,58 @@ public sealed class NifModel
 			transforms[i] = boneWorld * new Transform( bind.Translation, bind.Rotation, bind.Scale );
 		}
 
-		var lists = new List<(byte, float)>[count];
+		// Σ weight × bone transform × vertex over every influence (normalised by the total below), and the four strongest
+		// influences of each vertex, strongest first (ties keep bone order), in flat arrays
+		bool normals = data.Normals.Length == count;
+		var positions = part.Positions;
+		var normalSums = part.Normals;
+		var totals = new float[count];
+		var topBones = new byte[count * 4];
+		var topWeights = new float[count * 4];
+		var used = new byte[count];
 		for ( int b = 0; b < bones; b++ )
+		{
+			var transform = transforms[b];
 			foreach ( var (vertex, weight) in skinData.Bones[b].Weights )
-				if ( vertex < count && weight > 0 )
-					(lists[vertex] ??= new()).Add( ((byte)b, weight) );
+			{
+				if ( vertex >= count || !(weight > 0) ) continue;
+				totals[vertex] += weight;
+				positions[vertex] += transform.Point( data.Vertices[vertex] ) * weight;
+				if ( normals ) normalSums[vertex] += transform.Direction( data.Normals[vertex] ) * weight;
+
+				int at = vertex * 4, n = used[vertex], slot = n;
+				while ( slot > 0 && topWeights[at + slot - 1] < weight ) slot--;
+				if ( slot >= 4 ) continue;
+				for ( int k = Math.Min( n, 3 ); k > slot; k-- )
+				{
+					topBones[at + k] = topBones[at + k - 1];
+					topWeights[at + k] = topWeights[at + k - 1];
+				}
+				topBones[at + slot] = (byte)b;
+				topWeights[at + slot] = weight;
+				if ( n < 4 ) used[vertex] = (byte)(n + 1);
+			}
+		}
 
 		part.Influences = new (byte, float)[count][];
-		bool normals = data.Normals.Length == count;
 		for ( int v = 0; v < count; v++ )
 		{
-			var list = lists[v];
-			if ( list is null || list.Count == 0 ) { part.Influences[v] = [(0, 1f)]; continue; }
-			var all = list;
-			Vector3 position = default, normal = default;
-			float total = 0;
-			foreach ( var (b, w) in all ) total += w;
-			foreach ( var (b, w) in all )
+			if ( used[v] == 0 )
 			{
-				position += transforms[b].Point( data.Vertices[v] ) * (w / total);
-				if ( normals ) normal += transforms[b].Direction( data.Normals[v] ) * (w / total);
+				part.Influences[v] = [(0, 1f)];
+				positions[v] = world.Point( data.Vertices[v] );
+				if ( normals ) normalSums[v] = Vector3.Normalize( world.Direction( data.Normals[v] ) );
+				continue;
 			}
-			part.Positions[v] = position;
-			if ( normals && normal.LengthSquared() > 0 ) part.Normals[v] = Vector3.Normalize( normal );
-			var top = list.OrderByDescending( x => x.Item2 ).Take( 4 ).ToArray();
-			float sum = top.Sum( x => x.Item2 );
-			part.Influences[v] = top.Select( x => (x.Item1, x.Item2 / sum) ).ToArray();
+			positions[v] /= totals[v];
+			if ( normals )
+				normalSums[v] = normalSums[v].LengthSquared() > 0 ? Vector3.Normalize( normalSums[v] ) : Vector3.Normalize( world.Direction( data.Normals[v] ) );
+			int at = v * 4, k = used[v];
+			float sum = 0;
+			for ( int i = 0; i < k; i++ ) sum += topWeights[at + i];
+			var influences = new (byte, float)[k];
+			for ( int i = 0; i < k; i++ ) influences[i] = (topBones[at + i], topWeights[at + i] / sum);
+			part.Influences[v] = influences;
 		}
 	}
 
@@ -300,20 +330,28 @@ public sealed class NifModel
 	{
 		if ( data.Vertices.Length == 0 || data.Indices.Length == 0 )
 			return;
+		int count = data.Vertices.Length;
 		var part = new NifMeshPart
 		{
 			Data = data,
 			Name = geometry.Name,
-			Positions = data.Vertices.Select( world.Point ).ToArray(),
-			Normals = data.Normals.Length == data.Vertices.Length
-				? data.Normals.Select( n => Vector3.Normalize( world.Direction( n ) ) ).ToArray()
-				: new Vector3[data.Vertices.Length],
+			Positions = new Vector3[count],
+			Normals = new Vector3[count],
 			Colors = data.Colors,
 			Indices = data.Indices,
 		};
 		if ( blocks.GetValueOrDefault( geometry.SkinInstanceRef ) is NifSkinInstance skin && blocks.GetValueOrDefault( skin.DataRef ) is NifSkinData skinData
 			&& skinData.Bones.Length == skin.Bones.Length && skin.Bones.Length is > 0 and <= 255 )
-			Skin( part, blocks, skin, skinData, data );
+			Skin( part, blocks, skin, skinData, data, world ); // posed by its bones: the rigid pass below would be overwritten
+		else
+		{
+			bool normals = data.Normals.Length == count;
+			for ( int v = 0; v < count; v++ )
+			{
+				part.Positions[v] = world.Point( data.Vertices[v] );
+				if ( normals ) part.Normals[v] = Vector3.Normalize( world.Direction( data.Normals[v] ) );
+			}
+		}
 
 		ApplyProperties( part, blocks.GetValueOrDefault, properties, data );
 
@@ -435,12 +473,15 @@ public sealed class NifModel
 		public readonly float[] R;
 		public readonly float Scale;
 
-		public static Transform Identity => new( Vector3.Zero, [1, 0, 0, 0, 1, 0, 0, 0, 1], 1 );
+		/// <summary>The identity rotation, shared: transforms never modify their rotation arrays.</summary>
+		static readonly float[] IdentityRotation = [1, 0, 0, 0, 1, 0, 0, 0, 1];
+
+		public static Transform Identity => new( Vector3.Zero, IdentityRotation, 1 );
 
 		public Transform( Vector3 translation, float[] rotation, float scale )
 		{
 			Translation = translation;
-			R = rotation is { Length: 9 } ? rotation : [1, 0, 0, 0, 1, 0, 0, 0, 1];
+			R = rotation is { Length: 9 } ? rotation : IdentityRotation;
 			Scale = scale == 0 ? 1 : scale;
 		}
 
@@ -465,10 +506,16 @@ public sealed class NifModel
 		/// <summary>NiTransform composition: this applied after <paramref name="b"/>.</summary>
 		public static Transform operator *( Transform a, Transform b )
 		{
-			var r = new float[9];
-			for ( int i = 0; i < 3; i++ )
-				for ( int j = 0; j < 3; j++ )
-					r[i * 3 + j] = a.R[i * 3] * b.R[j] + a.R[i * 3 + 1] * b.R[3 + j] + a.R[i * 3 + 2] * b.R[6 + j];
+			float[] r;
+			if ( ReferenceEquals( b.R, IdentityRotation ) ) r = a.R;
+			else if ( ReferenceEquals( a.R, IdentityRotation ) ) r = b.R;
+			else
+			{
+				r = new float[9];
+				for ( int i = 0; i < 3; i++ )
+					for ( int j = 0; j < 3; j++ )
+						r[i * 3 + j] = a.R[i * 3] * b.R[j] + a.R[i * 3 + 1] * b.R[3 + j] + a.R[i * 3 + 2] * b.R[6 + j];
+			}
 			return new Transform( a.Point( b.Translation ), r, a.Scale * b.Scale );
 		}
 

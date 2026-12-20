@@ -63,7 +63,10 @@ public readonly record struct GroupHeader( uint GroupSize, uint Label, GroupType
 public readonly record struct PluginEntry( long Offset, bool IsGroup, RecordHeader Record, GroupHeader Group )
 {
 	/// <summary>Total bytes the entry occupies, header included.</summary>
-	public long TotalSize => IsGroup ? Group.GroupSize : RecordHeader.Size + Record.DataSize;
+	public long TotalSize => IsGroup ? Group.GroupSize : (long)RecordHeader.Size + Record.DataSize;
+
+	/// <summary>How many groups enclose it (0 for top-level entries).</summary>
+	public int Depth { get; init; }
 }
 
 public readonly record struct Subrecord( uint Type, ReadOnlyMemory<byte> Data )
@@ -103,39 +106,7 @@ public sealed class PluginRecord
 	public uint FormId => Header.FormId;
 
 	/// <summary>Subrecords in order. <c>XXXX</c> size overrides are applied and not returned.</summary>
-	public IEnumerable<Subrecord> Subrecords
-	{
-		get
-		{
-			int position = 0;
-			uint pendingSize = 0;
-			while ( position + 6 <= Data.Length )
-			{
-				var type = BinaryPrimitives.ReadUInt32LittleEndian( Data.AsSpan( position ) );
-				int size = BinaryPrimitives.ReadUInt16LittleEndian( Data.AsSpan( position + 4 ) );
-				position += 6;
-
-				if ( pendingSize != 0 )
-				{
-					size = checked((int)pendingSize);
-					pendingSize = 0;
-				}
-
-				if ( position + size > Data.Length )
-					throw new InvalidDataException( $"{FourCC.ToString( Type )} {FormId:X8}: subrecord {FourCC.ToString( type )} overruns the record" );
-
-				if ( type == FourCC.XXXX )
-				{
-					pendingSize = BinaryPrimitives.ReadUInt32LittleEndian( Data.AsSpan( position ) );
-					position += size;
-					continue;
-				}
-
-				yield return new Subrecord( type, new ReadOnlyMemory<byte>( Data, position, size ) );
-				position += size;
-			}
-		}
-	}
+	public SubrecordList Subrecords => new( this );
 
 	public Subrecord? Find( uint type )
 	{
@@ -146,4 +117,59 @@ public sealed class PluginRecord
 	}
 
 	public string EditorId => Find( FourCC.EDID )?.AsString();
+}
+
+/// <summary>A record's subrecords, enumerated without allocating (<c>foreach</c> uses the struct enumerator; LINQ works too).</summary>
+public readonly struct SubrecordList( PluginRecord record ) : IEnumerable<Subrecord>
+{
+	public Enumerator GetEnumerator() => new( record );
+	IEnumerator<Subrecord> IEnumerable<Subrecord>.GetEnumerator() => GetEnumerator();
+	System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+
+	public struct Enumerator( PluginRecord record ) : IEnumerator<Subrecord>
+	{
+		int _position;
+
+		public Subrecord Current { get; private set; }
+		object System.Collections.IEnumerator.Current => Current;
+
+		public bool MoveNext()
+		{
+			var data = record.Data;
+			long pendingSize = -1;
+			while ( _position <= data.Length - 6 )
+			{
+				var type = BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( _position ) );
+				long size = BinaryPrimitives.ReadUInt16LittleEndian( data.AsSpan( _position + 4 ) );
+				_position += 6;
+
+				if ( pendingSize >= 0 )
+				{
+					size = pendingSize;
+					pendingSize = -1;
+				}
+
+				if ( size > data.Length - _position )
+					throw new InvalidDataException( $"{FourCC.ToString( record.Type )} {record.FormId:X8}: subrecord {FourCC.ToString( type )} overruns the record" );
+
+				if ( type == FourCC.XXXX )
+				{
+					// the next subrecord's real size, for data past a uint16's reach
+					if ( size != 4 )
+						throw new InvalidDataException( $"{FourCC.ToString( record.Type )} {record.FormId:X8}: XXXX subrecord of {size} bytes (expected 4)" );
+					pendingSize = BinaryPrimitives.ReadUInt32LittleEndian( data.AsSpan( _position ) );
+					_position += 4;
+					continue;
+				}
+
+				Current = new Subrecord( type, new ReadOnlyMemory<byte>( data, _position, (int)size ) );
+				_position += (int)size;
+				return true;
+			}
+			return false;
+		}
+
+		public void Reset() { _position = 0; Current = default; }
+		public void Dispose() { }
+	}
 }

@@ -29,7 +29,7 @@ public sealed class BsaFile
 	internal uint Offset { get; }
 
 	/// <summary>Bytes stored in the archive (compressed size when compressed).</summary>
-	public int StoredSize => (int)(RawSize & ~BsaArchive.CompressionToggle);
+	public int StoredSize => (int)(RawSize & BsaArchive.SizeMask);
 
 	public bool IsCompressed => Archive.DefaultCompressed != ((RawSize & BsaArchive.CompressionToggle) != 0);
 
@@ -52,6 +52,8 @@ public sealed class BsaArchive : IDisposable
 	public const uint FlagEmbeddedFileNames = 0x100; // only meaningful from v104
 
 	internal const uint CompressionToggle = 0x40000000;
+	/// <summary>The size bits of a file record's size: bit 30 toggles compression, bit 31 is unused.</summary>
+	internal const uint SizeMask = 0x3FFFFFFF;
 
 	readonly IByteSource _source;
 	readonly Dictionary<string, BsaFile> _files = new( StringComparer.Ordinal );
@@ -88,7 +90,14 @@ public sealed class BsaArchive : IDisposable
 	}
 
 	/// <summary>Normalises a game path: lower case, forward slashes, no leading slash.</summary>
-	public static string NormalizePath( string path ) => path.Replace( '\\', '/' ).TrimStart( '/' ).ToLowerInvariant();
+	public static string NormalizePath( string path )
+	{
+		// most lookups are already normal: return them without allocating
+		bool normal = path.Length == 0 || path[0] != '/';
+		foreach ( char c in path )
+			if ( c == '\\' || c is >= 'A' and <= 'Z' || c > 0x7F ) { normal = false; break; }
+		return normal ? path : path.Replace( '\\', '/' ).TrimStart( '/' ).ToLowerInvariant();
+	}
 
 	public bool TryGet( string path, out BsaFile file ) => _files.TryGetValue( NormalizePath( path ), out file );
 
@@ -123,25 +132,45 @@ public sealed class BsaArchive : IDisposable
 		// Folder records, then each folder's name and file records, then the file name block: read them in one go.
 		long directoryStart = folderRecordOffset;
 		long directoryLength = (long)folderCount * 16 + totalFolderNameLength + folderCount + (long)fileCount * 16 + totalFileNameLength;
-		var directory = _source.ReadBytes( directoryStart, checked((int)directoryLength) );
+		if ( directoryLength > int.MaxValue || directoryStart > _source.Length - directoryLength )
+			throw new InvalidDataException( $"{Name}: directory of {directoryLength} bytes at 0x{directoryStart:X} is past the end of the archive" );
+		var directory = _source.ReadBytes( directoryStart, (int)directoryLength );
 		var span = directory.AsSpan();
 
-		var folders = new (ulong Hash, int Count)[folderCount];
+		var folders = new (ulong Hash, int Count, uint Offset)[folderCount];
+		long listed = 0;
 		for ( int i = 0; i < folderCount; i++ )
 		{
 			var record = span.Slice( i * 16, 16 );
-			folders[i] = (BinaryPrimitives.ReadUInt64LittleEndian( record ), BinaryPrimitives.ReadInt32LittleEndian( record[8..] ));
+			int count = BinaryPrimitives.ReadInt32LittleEndian( record[8..] );
+			listed += count;
+			if ( count < 0 || listed > fileCount )
+				throw new InvalidDataException( $"{Name}: folder {i} lists {count} files, more than the header's {fileCount}" );
+			folders[i] = (BinaryPrimitives.ReadUInt64LittleEndian( record ), count, BinaryPrimitives.ReadUInt32LittleEndian( record[12..] ));
 		}
+		if ( listed != fileCount )
+			throw new InvalidDataException( $"{Name}: folder records list {listed} files, header says {fileCount}" );
 
+		// The file name block sits after every folder's name and file records
+		int namesStart = span.Length - totalFileNameLength;
 		int position = folderCount * 16;
 		var pending = new List<(string Folder, ulong Hash, uint Size, uint Offset)>( fileCount );
-		foreach ( var (_, count) in folders )
+		for ( int f = 0; f < folders.Length; f++ )
 		{
+			// a folder record's offset points at its name, plus the file name block's length (the writer's quirk)
+			long at = directoryStart + position;
+			if ( folders[f].Offset != at + totalFileNameLength && folders[f].Offset != at )
+				throw new InvalidDataException( $"{Name}: folder {f} record points at 0x{folders[f].Offset:X}, its data is at 0x{at:X}" );
+
+			if ( position >= namesStart )
+				throw new InvalidDataException( $"{Name}: folder {f} name is past the directory" );
 			int nameLength = span[position++];
+			if ( nameLength > namesStart - position || (long)folders[f].Count * 16 > namesStart - position - nameLength )
+				throw new InvalidDataException( $"{Name}: folder {f} runs past the directory" );
 			var folder = Encoding.ASCII.GetString( span.Slice( position, Math.Max( 0, nameLength - 1 ) ) );
 			position += nameLength;
 
-			for ( int i = 0; i < count; i++ )
+			for ( int i = 0; i < folders[f].Count; i++ )
 			{
 				var record = span.Slice( position, 16 );
 				pending.Add( (folder, BinaryPrimitives.ReadUInt64LittleEndian( record ), BinaryPrimitives.ReadUInt32LittleEndian( record[8..] ), BinaryPrimitives.ReadUInt32LittleEndian( record[12..] )) );
@@ -149,10 +178,10 @@ public sealed class BsaArchive : IDisposable
 			}
 		}
 
-		if ( pending.Count != fileCount )
-			throw new InvalidDataException( $"{Name}: folder records list {pending.Count} files, header says {fileCount}" );
+		if ( position != namesStart )
+			throw new InvalidDataException( $"{Name}: folder names and records take {position - folderCount * 16} bytes, the header says {namesStart - folderCount * 16}" );
 
-		var names = span.Slice( position, totalFileNameLength );
+		var names = span.Slice( namesStart, totalFileNameLength );
 		int nameStart = 0;
 		foreach ( var (folder, hash, size, offset) in pending )
 		{
@@ -178,6 +207,8 @@ public sealed class BsaArchive : IDisposable
 			_source.Read( offset, length );
 			offset += 1 + length[0];
 			size -= 1 + length[0];
+			if ( size < 0 )
+				throw new InvalidDataException( $"{Name}/{file.Path}: embedded name is longer than the entry" );
 		}
 
 		if ( !file.IsCompressed )

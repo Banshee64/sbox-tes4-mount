@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using Oblivion.Formats.IO;
 using Oblivion.Formats.Plugin;
 using Oblivion.Formats.World;
@@ -99,5 +100,76 @@ public class PluginTests
 	{
 		var header = new GroupHeader( 20, GridLabel( -3, 7 ), GroupType.ExteriorCellBlock, 0 );
 		Assert.Equal( (-3, 7), header.GridLabel );
+	}
+
+	static PluginRecord RecordWith( params byte[][] subrecords )
+	{
+		var data = subrecords.SelectMany( x => x ).ToArray();
+		return new PluginRecord( new RecordHeader( FourCC.Of( "STAT" ), (uint)data.Length, 0, 1, 0 ), data, 0 );
+	}
+
+	[Fact]
+	public void RejectsAnXxxxThatIsNotFourBytes()
+	{
+		var record = RecordWith( Subrecord( "XXXX", [1, 0] ), Subrecord( "DATA", [1, 2, 3] ) );
+		Assert.Throws<InvalidDataException>( () => record.Subrecords.ToList() );
+	}
+
+	[Fact]
+	public void RejectsAnXxxxSizePastTheRecord()
+	{
+		var record = RecordWith( Subrecord( "XXXX", Int32s( int.MaxValue ) ), Subrecord( "DATA", [1, 2, 3] ) );
+		Assert.Throws<InvalidDataException>( () => record.Subrecords.ToList() );
+		var unsigned = RecordWith( Subrecord( "XXXX", Int32s( -1 ) ), Subrecord( "DATA", [1, 2, 3] ) ); // 0xFFFFFFFF
+		Assert.Throws<InvalidDataException>( () => unsigned.Subrecords.ToList() );
+	}
+
+	[Fact]
+	public void EnumeratesSubrecordsWithLinqAndForeach()
+	{
+		var record = RecordWith( Subrecord( "EDID", ZString( "A" ) ), Subrecord( "DATA", [1] ), Subrecord( "DATA", [2] ) );
+		Assert.Equal( 2, record.Subrecords.Count( x => x.Type == FourCC.DATA ) );
+		int count = 0;
+		foreach ( var sub in record.Subrecords ) count++;
+		Assert.Equal( 3, count );
+		Assert.Equal( "A", record.EditorId );
+	}
+
+	[Fact]
+	public void RejectsAnEntryOverrunningItsGroup()
+	{
+		var file = Header().Concat( Group( FourCC.Of( "STAT" ), GroupType.Top, Record( "STAT", 0x10, 0, Subrecord( "EDID", ZString( "Rock" ) ) ) ) ).ToArray();
+		int record = Header().Length + GroupHeader.Size;
+		BinaryPrimitives.WriteUInt32LittleEndian( file.AsSpan( record + 4 ), 30 ); // longer than the group holds
+		using var plugin = PluginFile.Open( new MemoryByteSource( file ), "test.esp" );
+		var top = Assert.Single( plugin.TopLevel() );
+		Assert.Throws<InvalidDataException>( () => plugin.Children( top ).ToList() );
+	}
+
+	[Fact]
+	public void RejectsRecordSizesThatOverflow()
+	{
+		var file = Header().Concat( Group( FourCC.Of( "STAT" ), GroupType.Top, Record( "STAT", 0x10, 0, Subrecord( "EDID", ZString( "Rock" ) ) ) ) ).ToArray();
+		int record = Header().Length + GroupHeader.Size;
+		BinaryPrimitives.WriteUInt32LittleEndian( file.AsSpan( record + 4 ), 0xFFFFFFF0 ); // 20 + size wraps in 32 bits
+		using var plugin = PluginFile.Open( new MemoryByteSource( file ), "test.esp" );
+		var top = Assert.Single( plugin.TopLevel() );
+		Assert.Throws<InvalidDataException>( () => plugin.Children( top ).ToList() );
+		Assert.Throws<InvalidDataException>( () => plugin.ReadRecord( record ) );
+	}
+
+	[Fact]
+	public void RejectsGroupsNestedTooDeep()
+	{
+		var nested = Record( "STAT", 0x10, 0 );
+		for ( int i = 0; i < PluginFile.MaxGroupDepth + 2; i++ )
+			nested = Group( 0, GroupType.CellChildren, nested );
+		using var plugin = PluginFile.Open( new MemoryByteSource( Header().Concat( nested ).ToArray() ), "test.esp" );
+		void Walk( IEnumerable<PluginEntry> entries )
+		{
+			foreach ( var entry in entries )
+				if ( entry.IsGroup ) Walk( plugin.Children( entry ) );
+		}
+		Assert.Throws<InvalidDataException>( () => Walk( plugin.TopLevel() ) );
 	}
 }

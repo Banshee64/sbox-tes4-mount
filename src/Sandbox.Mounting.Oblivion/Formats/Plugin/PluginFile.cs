@@ -70,7 +70,7 @@ public sealed class PluginFile : IDisposable
 			}
 		}
 
-		FirstGroupOffset = RecordHeader.Size + header.DataSize;
+		FirstGroupOffset = (long)RecordHeader.Size + header.DataSize;
 	}
 
 	public RecordHeader ReadRecordHeader( long offset )
@@ -102,7 +102,9 @@ public sealed class PluginFile : IDisposable
 		if ( header.Type == FourCC.GRUP )
 			throw new InvalidDataException( $"{Name}: 0x{offset:X} is a group, not a record" );
 
-		var raw = _source.ReadBytes( offset + RecordHeader.Size, checked((int)header.DataSize) );
+		if ( header.DataSize > int.MaxValue || offset + RecordHeader.Size > _source.Length - header.DataSize )
+			throw new InvalidDataException( $"{Name}: record {header.TypeName} {header.FormId:X8} at 0x{offset:X} runs past the end of the file" );
+		var raw = _source.ReadBytes( offset + RecordHeader.Size, (int)header.DataSize );
 		if ( !header.IsCompressed )
 			return new PluginRecord( header, raw, offset );
 
@@ -113,18 +115,26 @@ public sealed class PluginFile : IDisposable
 		return new PluginRecord( header, data, offset );
 	}
 
+	/// <summary>
+	/// The deepest group nesting accepted. Vanilla nests six deep (world, block, sub-block, cell, cell children, temporary
+	/// children); the limit keeps a corrupt file from driving recursive walkers into a stack overflow.
+	/// </summary>
+	public const int MaxGroupDepth = 32;
+
 	/// <summary>The top-level groups, in file order.</summary>
-	public IEnumerable<PluginEntry> TopLevel() => Range( FirstGroupOffset, _source.Length );
+	public IEnumerable<PluginEntry> TopLevel() => Range( FirstGroupOffset, _source.Length, 0 );
 
 	/// <summary>The entries directly inside a group.</summary>
 	public IEnumerable<PluginEntry> Children( PluginEntry group )
 	{
 		if ( !group.IsGroup )
 			throw new ArgumentException( "not a group", nameof( group ) );
-		return Range( group.Offset + GroupHeader.Size, group.Offset + group.Group.GroupSize );
+		if ( group.Depth >= MaxGroupDepth )
+			throw new InvalidDataException( $"{Name}: groups nested more than {MaxGroupDepth} deep at 0x{group.Offset:X}" );
+		return Range( group.Offset + GroupHeader.Size, group.Offset + group.Group.GroupSize, group.Depth + 1 );
 	}
 
-	IEnumerable<PluginEntry> Range( long start, long end )
+	IEnumerable<PluginEntry> Range( long start, long end, int depth )
 	{
 		if ( end > _source.Length )
 			throw new InvalidDataException( $"{Name}: group ends at 0x{end:X}, past the end of the file" );
@@ -132,7 +142,12 @@ public sealed class PluginFile : IDisposable
 		var offset = start;
 		while ( offset < end )
 		{
-			var entry = ReadEntry( offset );
+			if ( end - offset < RecordHeader.Size )
+				throw new InvalidDataException( $"{Name}: {end - offset} stray bytes at 0x{offset:X}, too few for an entry" );
+			var entry = ReadEntry( offset ) with { Depth = depth };
+			// every entry is at least a header long, so the offset strictly advances; it must also fit its parent
+			if ( entry.TotalSize > end - offset )
+				throw new InvalidDataException( $"{Name}: {(entry.IsGroup ? "group" : entry.Record.TypeName)} at 0x{offset:X} ({entry.TotalSize} bytes) runs past its parent's end at 0x{end:X}" );
 			yield return entry;
 			offset += entry.TotalSize;
 		}

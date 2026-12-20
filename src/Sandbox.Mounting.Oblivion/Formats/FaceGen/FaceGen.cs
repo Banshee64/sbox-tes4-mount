@@ -25,7 +25,7 @@ public sealed class EgmFile
 		int vertices = BitConverter.ToInt32( bytes, 8 ), symmetric = BitConverter.ToInt32( bytes, 12 ), asymmetric = BitConverter.ToInt32( bytes, 16 );
 		uint basis = BitConverter.ToUInt32( bytes, 20 );
 		long stride = 4 + (long)vertices * 6;
-		if ( vertices <= 0 || symmetric < 0 || asymmetric < 0 || 64 + (symmetric + asymmetric) * stride > bytes.Length )
+		if ( vertices <= 0 || symmetric < 0 || asymmetric < 0 || ((long)symmetric + asymmetric) * stride > bytes.Length - 64 )
 			throw new InvalidDataException( "EGM counts don't match its size" );
 		int at = 64;
 		(float, short[]) Mode()
@@ -144,18 +144,21 @@ public sealed class TriFile
 		int I( int at ) => BitConverter.ToInt32( bytes, at );
 		int vertices = I( 8 ), triangles = I( 12 ), quads = I( 16 ), labelled = I( 20 ), points = I( 24 ), uvs = I( 28 ), extension = I( 32 );
 		int differences = I( 36 ), modifiers = I( 40 ), extra = I( 44 );
-		if ( vertices <= 0 || extra < 0 || differences < 0 || modifiers < 0 ) throw new InvalidDataException( "bad TRI counts" );
+		if ( vertices <= 0 || extra < 0 || differences < 0 || modifiers < 0 || triangles < 0 || quads < 0 || labelled < 0 || points < 0 || uvs < 0 )
+			throw new InvalidDataException( "bad TRI counts" );
 		int at = 64;
-		void Need( long size ) { if ( size < 0 || at + size > bytes.Length ) throw new InvalidDataException( "truncated TRI" ); }
+		void Need( long size ) { if ( size < 0 || size > bytes.Length - at ) throw new InvalidDataException( "truncated TRI" ); }
+		void Skip( long size ) { Need( size ); at += (int)size; }
+		Need( ((long)vertices + extra) * 12 );
 		var all = new Vector3[vertices + extra];
-		Need( all.Length * 12L );
 		for ( int i = 0; i < all.Length; i++, at += 12 )
 			all[i] = new Vector3( BitConverter.ToSingle( bytes, at ), BitConverter.ToSingle( bytes, at + 4 ), BitConverter.ToSingle( bytes, at + 8 ) );
-		at += triangles * 12 + quads * 16;
-		for ( int i = 0; i < labelled; i++ ) { Need( 8 ); at += 8 + I( at + 4 ); }
-		for ( int i = 0; i < points; i++ ) { Need( 20 ); at += 16; at += 4 + I( at ); }
-		if ( uvs > 0 ) { at += uvs * 8; if ( (extension & 1) != 0 ) at += triangles * 12 + quads * 16; }
+		Skip( triangles * 12L + quads * 16L );
+		for ( int i = 0; i < labelled; i++ ) { Need( 8 ); int length = I( at + 4 ); at += 8; Skip( length ); }
+		for ( int i = 0; i < points; i++ ) { Need( 20 ); at += 16; int length = I( at ); at += 4; Skip( length ); }
+		if ( uvs > 0 ) { Skip( uvs * 8L ); if ( (extension & 1) != 0 ) Skip( triangles * 12L + quads * 16L ); }
 		string Name() { Need( 4 ); int length = I( at ); at += 4; Need( length ); var s = Encoding.ASCII.GetString( bytes, at, length ).TrimEnd( '\0' ); at += length; return s; }
+		Need( (differences + (long)modifiers) * 8 ); // each morph has at least a name length and a scale or count
 		var diffs = new (string, float, short[])[differences];
 		for ( int m = 0; m < differences; m++ )
 		{

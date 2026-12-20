@@ -33,7 +33,7 @@ public sealed class FileByteSource : IByteSource
 
 	public void Read( long offset, Span<byte> destination )
 	{
-		if ( offset < 0 || offset + destination.Length > Length )
+		if ( offset < 0 || offset > Length - destination.Length )
 			throw new EndOfStreamException( $"{Path}: read of {destination.Length} bytes at 0x{offset:X} is past the end (0x{Length:X})" );
 
 		while ( destination.Length > 0 )
@@ -58,7 +58,7 @@ public sealed class StreamByteSource( Stream stream ) : IByteSource
 
 	public void Read( long offset, Span<byte> destination )
 	{
-		if ( offset < 0 || offset + destination.Length > Length )
+		if ( offset < 0 || offset > Length - destination.Length )
 			throw new EndOfStreamException( $"read of {destination.Length} bytes at 0x{offset:X} is past the end (0x{Length:X})" );
 
 		lock ( _lock )
@@ -78,7 +78,7 @@ public sealed class MemoryByteSource( byte[] data ) : IByteSource
 
 	public void Read( long offset, Span<byte> destination )
 	{
-		if ( offset < 0 || offset + destination.Length > data.LongLength )
+		if ( offset < 0 || offset > data.LongLength - destination.Length )
 			throw new EndOfStreamException( $"read of {destination.Length} bytes at 0x{offset:X} is past the end (0x{data.LongLength:X})" );
 		data.AsSpan( checked((int)offset), destination.Length ).CopyTo( destination );
 	}
@@ -88,8 +88,11 @@ public sealed class MemoryByteSource( byte[] data ) : IByteSource
 
 public static class ByteSourceExtensions
 {
+	/// <summary>Reads <paramref name="count"/> bytes at <paramref name="offset"/>, checking the range before allocating.</summary>
 	public static byte[] ReadBytes( this IByteSource source, long offset, int count )
 	{
+		if ( count < 0 || offset < 0 || offset > source.Length - count )
+			throw new EndOfStreamException( $"read of {count} bytes at 0x{offset:X} is past the end (0x{source.Length:X})" );
 		var bytes = GC.AllocateUninitializedArray<byte>( count );
 		source.Read( offset, bytes );
 		return bytes;
