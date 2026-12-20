@@ -49,14 +49,26 @@ static class ModelResources
 		// Creatures and characters three ways: a ragdoll model for the spawn list (posing), the animated model (hidden from
 		// the spawn list), and an NPC menu prefab standing in its idle
 		var actors = new List<(string Kind, string EditorId, string Name, Func<bool, ActorModelLoader> Loader, CreatureRecord Creature)>();
-		var movement = new ActorMovement( GameSettings.ReadFloats( mount.Master ) );
+		var settings = GameSettings.ReadFloats( mount.Master );
+		var movement = new ActorMovement( settings );
+		OblivionActors.Settings = settings;
+		OblivionActors.Movement = movement;
+		foreach ( var package in PackageRecord.Read( mount.Master ).Values ) OblivionActors.Packages[package.FormId] = package;
+		var leveled = LeveledCreature.Read( mount.Master );
+		foreach ( var list in leveled.Values ) OblivionActors.Leveled[list.FormId] = list;
 		var characters = Characters.Read( mount.Master );
 		foreach ( var npc in characters.Npcs.Values )
 			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
 				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null) );
 		foreach ( var creature in Creatures.Read( mount.Master ).Values )
+		{
+			OblivionActors.Creatures[creature.FormId] = creature;
 			if ( !string.IsNullOrEmpty( creature.EditorId ) && creature.Parts.Length > 0 && mount.Archives.TryGet( creature.Skeleton, out _ ) )
 				actors.Add( ("creatures", creature.EditorId, creature.Name, animated => new CreatureModelLoader( creature, animated ), creature) );
+		}
+		// leveled lists in the menu stand in for the creatures they pick from (each spawn picks one)
+		var menuLeveled = leveled.Values.Where( l => MenuActors.Contains( l.EditorId ) ).ToList();
+		var leveledMembers = menuLeveled.SelectMany( l => l.Entries ).ToHashSet();
 
 		var shared = actors.Where( a => MenuActors.Contains( a.EditorId ) ).GroupBy( a => Slug( a.Name ) ).Where( g => g.Count() > 1 ).Select( g => g.Key ).ToHashSet();
 		foreach ( var (kind, editorId, name, loader, creature) in actors )
@@ -65,7 +77,15 @@ static class ModelResources
 			context.Add( ResourceType.Model, $"{kind}/{id}", loader( false ) );
 			var animated = loader( true );
 			animated.Flags |= ResourceFlags.DeveloperOnly;
-			if ( MenuActors.Contains( editorId ) ) animated.PrepareInBackground( mount );
+			if ( creature is not null ) OblivionActors.AnimatedModels[creature.FormId] = animated;
+			if ( MenuActors.Contains( editorId ) || creature is not null && leveledMembers.Contains( creature.FormId ) ) animated.PrepareInBackground( mount );
+			foreach ( var list in menuLeveled.Where( l => creature is not null && l.Entries.FirstOrDefault() == creature.FormId ) )
+			{
+				// the list's prefab shows (and starts as) its first creature
+				var listPrefab = new ActorPrefab( string.IsNullOrWhiteSpace( name ) ? list.EditorId : name, $"animated/{kind}/{id}", animated, creature, movement, OblivionActors.LeveledTag( list.FormId ) );
+				listPrefab.Tags.Add( "npc" );
+				context.Add( ResourceType.PrefabFile, $"entities/npcs/{(Slug( name ) is { Length: > 0 } listSlug ? listSlug : Slug( list.EditorId ))}.prefab", listPrefab );
+			}
 			context.Add( ResourceType.Model, $"animated/{kind}/{id}", animated );
 			count++;
 
@@ -73,7 +93,7 @@ static class ModelResources
 			var slug = Slug( name );
 			var title = string.IsNullOrWhiteSpace( name ) ? editorId : shared.Contains( slug ) ? $"{name} ({editorId})" : name;
 			var file = string.IsNullOrEmpty( slug ) ? id : shared.Contains( slug ) ? $"{slug}_{id}" : slug;
-			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated, creature, movement );
+			var prefab = new ActorPrefab( title, $"animated/{kind}/{id}", animated, creature, movement, creature is null ? null : OblivionActors.CreatureTag( creature.FormId ) );
 			prefab.Tags.Add( "npc" );
 			context.Add( ResourceType.PrefabFile, $"entities/npcs/{file}.prefab", prefab );
 		}
@@ -84,7 +104,7 @@ static class ModelResources
 	static readonly HashSet<string> MenuActors = new( StringComparer.OrdinalIgnoreCase )
 	{
 		"ImperialLegionSoldier", "ImperialLegionForester", "BanditHighwayman01", "ArenaFan1", "CreatureRat", "CreatureWolfTimber", "Martin", "UrielSeptim",
-		"CreatureMudCrab", "CreatureZombie1",
+		"CreatureMudCrab", "LL0ZombieVariant",
 	};
 
 	/// <summary>A name as a file name the NPC menu turns back into its title: lower case words joined by underscores.</summary>
@@ -474,7 +494,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 /// A creature or character for the NPC menu: its animated model standing in its idle, with an upright capsule around it
 /// that the physgun can carry (it stays upright), as the Postal 2 mount builds its pawn prefabs.
 /// </summary>
-sealed class ActorPrefab( string title, string model, ActorModelLoader loader, CreatureRecord creature = null, ActorMovement movement = null ) : ResourceLoader<OblivionMount>
+sealed class ActorPrefab( string title, string model, ActorModelLoader loader, CreatureRecord creature = null, ActorMovement movement = null, string tag = null ) : ResourceLoader<OblivionMount>
 {
 	// The model comes from its loader directly, not Model.Load: the sandbox loads prefabs synchronously on the main thread,
 	// and a synchronous model load through the resource system could wait on the main thread itself
@@ -557,6 +577,7 @@ sealed class ActorPrefab( string title, string model, ActorModelLoader loader, C
 				// walks on the navmesh at the game's speeds: the agent moves the object, the body only follows (as the
 				// sandbox's own NPCs); the brain (OblivionCreatureNpc) is attached at runtime by the watcher
 				root.Tags.Add( OblivionCreatureNpc.Tag );
+				if ( tag is not null ) root.Tags.Add( tag );
 				body.MotionEnabled = false;
 				// the NPC framework lets the body simulate when it thinks it's off the ground (often on bumpy terrain):
 				// with yaw free, ground friction spun it. Navigation turns it by setting its rotation, which locks allow

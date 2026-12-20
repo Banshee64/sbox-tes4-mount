@@ -1,0 +1,48 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Linq;
+using Oblivion.Formats.World;
+
+namespace Sandbox.Mounting.Oblivion;
+
+/// <summary>
+/// What a spawned creature's brain needs from the game data, looked up by form ID from the tag its prefab carries
+/// (<c>oblivion_crea_XXXXXXXX</c>, or <c>oblivion_lvlc_XXXXXXXX</c> for a leveled list it picks a creature from).
+/// Filled when the mount registers its models.
+/// </summary>
+static class OblivionActors
+{
+	public static readonly ConcurrentDictionary<uint, CreatureRecord> Creatures = new();
+	public static readonly ConcurrentDictionary<uint, PackageRecord> Packages = new();
+	public static readonly ConcurrentDictionary<uint, LeveledCreature> Leveled = new();
+	/// <summary>The animated model of each creature, to swap in a leveled list's pick.</summary>
+	public static readonly ConcurrentDictionary<uint, ActorModelLoader> AnimatedModels = new();
+	public static IReadOnlyDictionary<string, float> Settings = new Dictionary<string, float>();
+	public static ActorMovement Movement = new( null );
+
+	public const string CreatureTagPrefix = "oblivion_crea_";
+	public const string LeveledTagPrefix = "oblivion_lvlc_";
+
+	public static string CreatureTag( uint formId ) => CreatureTagPrefix + formId.ToString( "x8" );
+	public static string LeveledTag( uint formId ) => LeveledTagPrefix + formId.ToString( "x8" );
+
+	public static float Setting( string name, float fallback ) => Settings.TryGetValue( name, out var v ) ? v : fallback;
+
+	/// <summary>The creature a leveled list gives, following nested lists (each entry equally likely here: the game also
+	/// weighs entries by level, which a menu spawn has none of).</summary>
+	public static CreatureRecord Pick( uint formId, Random random, int depth = 0 )
+	{
+		if ( Creatures.TryGetValue( formId, out var creature ) ) return creature;
+		if ( depth > 8 || !Leveled.TryGetValue( formId, out var list ) || list.Entries.Length == 0 ) return null;
+		return Pick( list.Entries[random.Next( list.Entries.Length )], random, depth + 1 );
+	}
+
+	/// <summary>Seconds a wandering actor waits at a point (AiFormulas::ComputeTimeTillNextWander), at full fatigue.</summary>
+	public static float TimeTillNextWander( int energy, float fatiguePercent = 1 )
+	{
+		float level = energy * Setting( "fAIEngergyLevelMult", 1 ) + Setting( "fAIEnergyLevelBase", 0 );
+		level *= Setting( "fFatigueBase", 1 ) - (1 - fatiguePercent) * Setting( "fFatigueMult", 0.5f );
+		return Math.Max( (Setting( "fAIMaxWanderTime", 100 ) - level) * 0.5f, 0 );
+	}
+}

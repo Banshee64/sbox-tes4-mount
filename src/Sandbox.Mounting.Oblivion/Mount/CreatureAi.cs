@@ -6,6 +6,7 @@ using Sandbox;
 using Sandbox.Npcs;
 using Sandbox.Npcs.Layers;
 using Sandbox.Npcs.Schedules;
+using Oblivion.Formats.World;
 
 namespace Sandbox.Mounting.Oblivion;
 
@@ -46,10 +47,14 @@ sealed class OblivionCreatureNpc : BaseNpc
 {
 	public const string Tag = "oblivion_creature";
 
-	/// <summary>How far from where it started a wandering creature strays (s&amp;box units, ~1,600 game units).</summary>
-	public float WanderRadius { get; set; } = 900;
+	/// <summary>The creature it is (for a leveled list, the one it picked).</summary>
+	public CreatureRecord Creature { get; private set; }
+	/// <summary>The AI package running (the first whose conditions hold), or null: it stands.</summary>
+	public PackageRecord Package { get; private set; }
 
+	/// <summary>Where it was placed: a menu spawn's editor location.</summary>
 	Vector3 _home;
+	static readonly Random _random = new();
 
 	public override string Faction => "oblivion_creature";
 
@@ -60,6 +65,7 @@ sealed class OblivionCreatureNpc : BaseNpc
 	{
 		_sinceStart = 0;
 		_home = WorldPosition;
+		Identify();
 		Renderer ??= GameObject.GetComponentInChildren<SkinnedModelRenderer>();
 		// a prefab normally wires these by reference; this component is added at runtime, so it finds them itself
 		Animation ??= GetComponent<AnimationLayer>();
@@ -70,11 +76,85 @@ sealed class OblivionCreatureNpc : BaseNpc
 		base.OnStart();
 	}
 
+	/// <summary>Which creature this is, from the prefab's tag; a leveled list picks one and wears its model.</summary>
+	void Identify()
+	{
+		foreach ( var tag in GameObject.Tags.TryGetAll() )
+		{
+			if ( tag.StartsWith( OblivionActors.CreatureTagPrefix ) && uint.TryParse( tag[OblivionActors.CreatureTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var crea ) )
+				Creature ??= OblivionActors.Creatures.GetValueOrDefault( crea );
+			else if ( tag.StartsWith( OblivionActors.LeveledTagPrefix ) && uint.TryParse( tag[OblivionActors.LeveledTagPrefix.Length..], System.Globalization.NumberStyles.HexNumber, null, out var list ) )
+			{
+				var picked = OblivionActors.Pick( list, _random );
+				if ( picked is not null && picked != Creature )
+				{
+					Creature = picked;
+					_ = WearModelOf( picked );
+				}
+			}
+		}
+		if ( Creature is null ) return;
+
+		// the game's speeds, walking unless a package says run (the layer runs beyond RunDistance)
+		if ( GetComponent<NavigationLayer>() is { } navigation )
+		{
+			float walk = OblivionActors.Movement.CreatureWalk( Creature.Speed );
+			navigation.WalkSpeed = walk * OblivionUnits.Scale;
+			navigation.RunSpeed = OblivionActors.Movement.Run( walk, Creature.Combat ) * OblivionUnits.Scale;
+			navigation.RunDistance = float.MaxValue;
+		}
+	}
+
+	async System.Threading.Tasks.Task WearModelOf( CreatureRecord creature )
+	{
+		if ( !OblivionActors.AnimatedModels.TryGetValue( creature.FormId, out var loader ) ) return;
+		var model = await loader.BuildAsync();
+		if ( model is null || model.IsError || !Renderer.IsValid() ) return;
+		Renderer.Model = model;
+		_speeds = null;
+		_sequence = null;
+		Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: leveled creature '{GameObject.Name}' is {creature.EditorId}" );
+	}
+
+	/// <summary>
+	/// Whether it's indoors, for IsInInterior. An Oblivion world space is outdoors; on another map it's indoors if there's
+	/// something solid above it (the game asks its cell, which other maps don't have).
+	/// </summary>
+	bool IsInterior()
+	{
+		if ( StreamerWatcher.IsOblivionWorld( Scene ) ) return false;
+		var from = WorldPosition + Vector3.Up * 40;
+		var hit = Scene.Trace.Ray( from, from + Vector3.Up * 4096 ).IgnoreGameObjectHierarchy( GameObject.Root ).WithoutTags( "npc", "player" ).Run();
+		return hit.Hit;
+	}
+
+	/// <summary>A condition function, as far as the mount can answer it (null: not supported, so the condition fails).</summary>
+	float? Evaluate( Condition condition ) => condition.Function switch
+	{
+		Condition.IsInInterior => IsInterior() ? 1 : 0,
+		_ => null,
+	};
+
 	protected override BaseSchedule SelectSchedule()
 	{
-		var wander = GetSchedule<PathGridWanderSchedule>();
+		// the first package whose conditions hold runs, as the game's package list does
+		var package = Creature?.Packages?.Select( f => OblivionActors.Packages.GetValueOrDefault( f ) )
+			.FirstOrDefault( p => p is not null && p.ConditionsHold( Evaluate ) );
+		if ( package != Package )
+		{
+			Package = package;
+			Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Creature?.EditorId}) runs package {package?.EditorId ?? "none"}" );
+			if ( GetComponent<NavigationLayer>() is { } navigation )
+				navigation.RunDistance = package?.AlwaysRun == true ? 0 : float.MaxValue;
+		}
+		if ( package is null || package.Type != PackageRecord.Wander )
+			return null; // only Wander so far: other packages stand
+
+		var wander = GetSchedule<OblivionWanderSchedule>();
 		wander.Home = _home;
-		wander.Radius = WanderRadius;
+		wander.Radius = package.Radius;
+		wander.Interior = IsInterior();
+		wander.Energy = Creature.Energy;
 		return wander;
 	}
 

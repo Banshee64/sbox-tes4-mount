@@ -14,7 +14,8 @@ namespace Oblivion.Formats.World;
 /// <param name="Speed">DATA's Speed attribute.</param>
 /// <param name="Aggression">AIDT's aggression and confidence (0..100).</param>
 public sealed record CreatureRecord( uint FormId, string EditorId, string Name, string Skeleton, string[] Parts, string[] SpecialAnimations, float BaseScale,
-	int Combat = 50, int Health = 0, int AttackDamage = 0, int Speed = 50, int Aggression = 0, int Confidence = 50 )
+	int Combat = 50, int Health = 0, int AttackDamage = 0, int Speed = 50, int Aggression = 0, int Confidence = 50,
+	int Energy = 50, uint[] Packages = null )
 {
 	/// <summary>The skeleton's folder (archive path, lower case, ending in a backslash).</summary>
 	public string Folder => Skeleton[..(Skeleton.LastIndexOf( '\\' ) + 1)];
@@ -24,7 +25,7 @@ public static class Creatures
 {
 	static readonly uint CREA = FourCC.Of( "CREA" ), MODL = FourCC.Of( "MODL" ), NIFZ = FourCC.Of( "NIFZ" ), KFFZ = FourCC.Of( "KFFZ" ),
 		BNAM = FourCC.Of( "BNAM" ), FULL = FourCC.Of( "FULL" ),
-		DATA = FourCC.Of( "DATA" ), AIDT = FourCC.Of( "AIDT" );
+		DATA = FourCC.Of( "DATA" ), AIDT = FourCC.Of( "AIDT" ), PKID = FourCC.Of( "PKID" );
 
 	public static Dictionary<uint, CreatureRecord> Read( PluginFile plugin )
 	{
@@ -50,7 +51,8 @@ public static class Creatures
 			var ai = record.Find( AIDT ) is { Data.Length: >= 2 } a ? a.Span.ToArray() : null;
 			result[record.FormId] = new CreatureRecord( record.FormId, record.EditorId, record.Find( FULL )?.AsString(), skeleton, parts, special, scale <= 0 ? 1 : scale,
 				data?[1] ?? 50, data is null ? 0 : BitConverter.ToUInt16( data, 6 ), data is null ? 0 : BitConverter.ToUInt16( data, 10 ), data?[16] ?? 50,
-				ai?[0] ?? 0, ai?[1] ?? 50 );
+				ai?[0] ?? 0, ai?[1] ?? 50, ai is { Length: >= 3 } ? ai[2] : 50,
+				record.Subrecords.Where( s => s.Type == PKID && s.Data.Length >= 4 ).Select( s => BitConverter.ToUInt32( s.Data.Span ) ).ToArray() );
 		}
 		return result;
 	}

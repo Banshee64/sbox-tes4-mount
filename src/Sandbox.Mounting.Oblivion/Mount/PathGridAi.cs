@@ -53,57 +53,78 @@ static class PathGridStore
 	}
 
 	/// <summary>
-	/// Where a creature at <paramref name="position"/> wandering around <paramref name="home"/> goes next: along a
-	/// connection from the grid point it's at (into the next cell where the grid continues), staying within
-	/// <paramref name="radius"/> of home; else to any grid point near home. Null where there's no grid.
+	/// A point on the path grid near <paramref name="point"/> (Actor::GetaPointOnThePathGrid): the nearest loaded grid point,
+	/// then a random spot along its first connection. Null where no path grid is loaded, where the game would keep the point
+	/// itself (lifted to the land).
 	/// </summary>
-	public static Vector3? NextWaypoint( Vector3 position, Vector3 home, float radius, Random random )
+	public static Vector3? Snap( Vector3 point, Random random )
 	{
-		if ( _grids.IsEmpty ) return null;
-		bool InRange( Vector3 p ) => p.WithZ( 0 ).Distance( home.WithZ( 0 ) ) <= radius;
-
-		if ( Nearest( position, 256 ) is { } at )
-		{
-			var options = at.Grid.Links[at.Index].Select( j => at.Grid.Points[j] )
-				.Concat( at.Grid.External.Where( e => e.Point == at.Index ).Select( e => e.Target ) )
-				.Where( InRange ).ToList();
-			if ( options.Count > 0 ) return options[random.Next( options.Count )];
-		}
-
-		// not on the grid (just spawned, or pushed off it): head for a point near home
-		var near = new List<Vector3>();
-		var (cx, cy) = OblivionUnits.CellAt( home );
-		for ( int x = cx - 1; x <= cx + 1; x++ )
-			for ( int y = cy - 1; y <= cy + 1; y++ )
-				if ( _grids.TryGetValue( (x, y), out var grid ) )
-					near.AddRange( grid.Points.Where( InRange ) );
-		return near.Count > 0 ? near[random.Next( near.Count )] : null;
+		if ( _grids.IsEmpty || Nearest( point, float.MaxValue / 4 ) is not { } at ) return null;
+		var p = at.Grid.Points[at.Index];
+		var links = at.Grid.Links[at.Index];
+		if ( links.Length == 0 ) return p;
+		var q = at.Grid.Points[links[0]];
+		return p + (q - p) * (random.Next( 1000 ) / 1000f);
 	}
 }
 
 /// <summary>
-/// Wandering the Oblivion way: from path grid point to connected point around home, pausing at each as the game's
-/// wander package does. Where no path grid is loaded (other maps), it wanders to random navmesh points around home.
+/// The game's Wander procedure (HighProcess::ProcessWander) for a package around <see cref="Home"/>: out of range by more
+/// than 250 units it travels home; otherwise it picks a random point 1/4 to 11/12 of the radius away from where it stands
+/// (indoors with a radius under 500: radius to twice the radius), snaps it to the path grid, outdoors re-picking around
+/// home until it lands inside the radius, walks there (running only for an always-run package), and waits
+/// <see cref="OblivionActors.TimeTillNextWander"/> before the next. Distances in game units, converted here.
 /// </summary>
-sealed class PathGridWanderSchedule : BaseSchedule
+sealed class OblivionWanderSchedule : BaseSchedule
 {
 	public Vector3 Home { get; set; }
-	public float Radius { get; set; } = 900;
+	/// <summary>The package's radius, game units.</summary>
+	public float Radius { get; set; } = 1500;
+	public bool Interior { get; set; }
+	public int Energy { get; set; } = 50;
 
 	static readonly Random _random = new();
+	const float U = OblivionUnits.Scale;
+
+	/// <summary>HighProcess::ComputeRandomPoint: a random direction, at (max + min) × a random fraction, at least min.</summary>
+	static Vector3 RandomPoint( Vector3 from, float max, float min )
+	{
+		double angle = _random.NextDouble() * Math.PI * 2;
+		float radius = Math.Max( (max + min) * (float)_random.NextDouble(), min );
+		return from + new Vector3( (float)Math.Cos( angle ), (float)Math.Sin( angle ), 0 ) * radius;
+	}
 
 	protected override void OnStart()
 	{
 		var npc = Npc;
 		var position = npc.WorldPosition;
-		Vector3? target = PathGridStore.NextWaypoint( position, Home, Radius, _random );
-		if ( target is null )
+		float radius = Radius * U;
+		Vector3 target;
+		bool home = false;
+
+		if ( position.WithZ( 0 ).Distance( Home.WithZ( 0 ) ) > radius + 250 * U )
 		{
-			var direction = new Vector3( (float)_random.NextDouble() * 2 - 1, (float)_random.NextDouble() * 2 - 1, 0 ).Normal;
-			target = Home + direction * Radius * (0.3f + 0.7f * (float)_random.NextDouble());
+			target = Home; // too far out: back to the package location (procedure 0, travel)
+			home = true;
 		}
-		if ( npc.Movement?.ProjectPoint( target.Value ) is { } onNavmesh )
-			AddTask( new MoveToTask( onNavmesh, 20 ) );
-		AddTask( new WaitTask( 2 + 4 * (float)_random.NextDouble() ) );
+		else
+		{
+			var random = Interior && Radius < 500 ? RandomPoint( position, radius, radius ) : RandomPoint( position, radius / 3 * 2, radius * 0.25f );
+			target = PathGridStore.Snap( random, _random ) ?? random;
+			if ( !Interior && target.WithZ( 0 ).Distance( Home.WithZ( 0 ) ) > radius )
+			{
+				for ( int tries = 0; tries < 32; tries++ )
+				{
+					random = RandomPoint( Home, radius, radius * 0.5f );
+					if ( random.WithZ( 0 ).Distance( Home.WithZ( 0 ) ) <= radius ) break;
+				}
+				target = PathGridStore.Snap( random, _random ) ?? random;
+			}
+		}
+
+		if ( npc.Movement?.ProjectPoint( target ) is { } onNavmesh )
+			AddTask( new MoveToTask( onNavmesh, 60 * U ) );
+		float wait = home || position.Distance( target ) < 50 * U ? 0 : OblivionActors.TimeTillNextWander( Energy );
+		AddTask( new WaitTask( Math.Max( wait, 0.5f ) ) );
 	}
 }
