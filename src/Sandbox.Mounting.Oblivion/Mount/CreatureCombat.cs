@@ -18,6 +18,8 @@ static class OblivionTargets
 {
 	public const int PlayerPersonality = 50;
 	public const int PlayerSneak = 25;
+	/// <summary>The player's luck stand-in (the s&amp;box player has none), for luck-modified skills.</summary>
+	public const int PlayerLuck = 50;
 	public const int PlayerLevel = 1;
 
 	public static IEnumerable<GameObject> Players( Scene scene ) =>
@@ -45,19 +47,15 @@ static class OblivionTargets
 	{
 		foreach ( var component in player.Root.GetComponentsInChildren<Component>() )
 		{
-			if ( component.GetType().Name != "PlayerInventory" ) continue;
-			var value = component.GetType().GetProperty( "ActiveWeapon" )?.GetValue( component );
+			var type = component.GetType();
+			if ( type.Name != "PlayerInventory" ) continue;
+			var value = _activeWeapon.GetOrAdd( type, t => t.GetProperty( "ActiveWeapon" ) )?.GetValue( component );
 			return value is Component c ? c.IsValid() : value is GameObject g && g.IsValid();
 		}
 		return false;
 	}
 
-	/// <summary>Whether something counts as a combatant at all: a player, or a living NPC (s&amp;box's or ours).</summary>
-	public static bool IsActor( GameObject go ) => go.IsValid() && (IsPlayer( go ) || go.Root.GetComponentInChildren<BaseNpc>() is { } npc && npc.Health > 0);
-
-	/// <summary>Every actor in the scene a creature could fight: players and living NPCs.</summary>
-	public static IEnumerable<GameObject> Actors( Scene scene ) =>
-		Players( scene ).Concat( scene.GetAll<BaseNpc>().Where( n => n.IsValid() && n.Health > 0 ).Select( n => n.GameObject ) ).Distinct();
+	static readonly System.Collections.Concurrent.ConcurrentDictionary<Type, System.Reflection.PropertyInfo> _activeWeapon = new();
 
 	/// <summary>How fast a target moves across the ground, from whatever moves it.</summary>
 	public static Vector3 Velocity( GameObject target )
@@ -83,7 +81,24 @@ static class OblivionTargets
 	{
 		var root = target.Root;
 		if ( root.GetComponentInChildren<OblivionCreatureNpc>() is { } creature ) return creature.CombatTarget.IsValid();
-		return scene.GetAll<OblivionCreatureNpc>().Any( c => c.IsValid() && c.CombatTarget.IsValid() && c.CombatTarget.Root == root );
+		return CombatTargets( scene ).Contains( root );
+	}
+
+	static readonly HashSet<GameObject> _combatTargets = new();
+	static WeakReference<Scene> _combatTargetsScene;
+	static float _combatTargetsTime = -1;
+
+	/// <summary>Whom our creatures are fighting (roots), gathered once a frame.</summary>
+	static HashSet<GameObject> CombatTargets( Scene scene )
+	{
+		if ( _combatTargetsTime == Time.Now && _combatTargetsScene is not null && _combatTargetsScene.TryGetTarget( out var last ) && last == scene )
+			return _combatTargets;
+		_combatTargets.Clear();
+		foreach ( var c in scene.GetAll<OblivionCreatureNpc>() )
+			if ( c.IsValid() && c.CombatTarget.IsValid() ) _combatTargets.Add( c.CombatTarget.Root );
+		_combatTargetsScene = new WeakReference<Scene>( scene );
+		_combatTargetsTime = Time.Now;
+		return _combatTargets;
 	}
 
 	public static float LightOn( Scene scene, GameObject target )
@@ -108,11 +123,25 @@ partial class OblivionCreatureNpc
 	/// <summary>Hit more than iAIFleeMaxHitCount times while fleeing: it turns and fights, and flees no more.</summary>
 	bool _cornered;
 	int _hitsWhileFleeing;
-	RealTimeSince _sinceFleeStart, _sinceThreatNear, _sinceDetectionCheck, _sinceDetected;
+	TimeSince _sinceFleeStart, _sinceThreatNear, _sinceDetectionCheck, _sinceDetected;
 	GameObject _attackedBy;
 
-	public static CombatFormulas Formulas => _formulas ??= new CombatFormulas( OblivionActors.Settings );
+	/// <summary>The combat formulas on the mounted game's settings (made again when a remount brings new ones).</summary>
+	public static CombatFormulas Formulas
+	{
+		get
+		{
+			var settings = OblivionActors.Settings;
+			if ( _formulas is null || !ReferenceEquals( _formulasSettings, settings ) )
+			{
+				_formulas = new CombatFormulas( settings );
+				_formulasSettings = settings;
+			}
+			return _formulas;
+		}
+	}
 	static CombatFormulas _formulas;
+	static IReadOnlyDictionary<string, float> _formulasSettings;
 
 	const float U = OblivionUnits.Scale;
 
@@ -129,8 +158,38 @@ partial class OblivionCreatureNpc
 	/// <summary>A blow's health damage before the target's armour: its weapon's (CalcWeaponDamage) or its unarmed one.</summary>
 	public float AttackDamage => Stats is null ? 0 : Weapon is not null && Stats.Npc is { } npc ? WeaponRules.MeleeDamage( Weapon, npc )
 		: Formulas.AttackDamage( Stats, 1, OblivionTargets.PlayerLevel );
+
+	/// <summary>The skill it attacks with (CombatController::GetAttackSkill): a creature's combat skill, a character's skill
+	/// with its weapon, or hand to hand without one.</summary>
+	public int AttackSkill => Stats is null ? 50 : Weapon is not null && Stats.Npc is { } npc ? npc.Skills[WeaponFormulas.SkillFor( Weapon )] : Stats.HandToHand;
+
+	/// <summary>
+	/// How much it wants to fight in melee (CombatController::ChooseStrategy's score, which fleeing must beat): with a weapon
+	/// CalcWeaponScore (fAIMeleeWeaponMult × CalcWeaponDamage), unless its fists score higher (fAIMeleeHandMult × its
+	/// unarmed damage) and its hand-to-hand skill beats its weapon skill; without one its fists' score. (The game would then
+	/// fight with its fists; here it keeps its weapon.) At full fatigue and condition.
+	/// </summary>
+	public float MeleeScore
+	{
+		get
+		{
+			if ( Stats is null ) return 0;
+			float hand = Formulas.MeleeScore( Formulas.AttackDamage( Stats, 1, OblivionTargets.PlayerLevel ) );
+			if ( Weapon is null || Stats.Npc is not { } npc ) return hand;
+			int skill = npc.Skills[WeaponFormulas.SkillFor( Weapon )];
+			float weapon = WeaponRules.WeaponScore( Weapon, 1, skill, npc.Attributes[NpcStats.Luck], npc.Attributes[NpcStats.Strength], 1 );
+			return hand > weapon && Stats.HandToHand > skill ? hand : weapon;
+		}
+	}
+
+	/// <summary>Whether it flees rather than fights (ChooseStrategy): the flee score beats its melee score and fAICombatFleeScoreThreshold.</summary>
+	bool ChoosesFlee( float healthFraction )
+	{
+		float flee = Formulas.FleeScore( Stats.Confidence, healthFraction );
+		return flee > MeleeScore && flee > OblivionActors.Setting( "fAICombatFleeScoreThreshold", 10 );
+	}
+
 	float Radius => GetComponent<NavMeshAgent>()?.Radius ?? 16;
-	bool Exterior => StreamerWatcher.IsOblivionWorld( Scene ) || !IsInterior();
 
 	/// <summary>Distance between the edges of the two bodies, game units (the game measures reach between bounds).</summary>
 	public float GapTo( GameObject target )
@@ -171,16 +230,17 @@ partial class OblivionCreatureNpc
 	/// How well it detects a target (AiFormulas::CalcDetectionLevel). Only a player sneaks (crouched, at the stand-in sneak
 	/// skill); NPCs never do. The target's own combat counts, not the observer's.
 	/// </summary>
-	float DetectionOf( GameObject target )
+	float DetectionOf( GameObject target, bool exterior )
 	{
 		var velocity = OblivionTargets.Velocity( target );
 		bool moving = velocity.Length > 10;
 		bool running = OblivionTargets.Running( target, velocity );
 		bool sneaking = target.Root.GetComponentInChildren<PlayerController>()?.IsDucking == true;
 		bool attacked = target.Root == _attackedBy;
-		return Formulas.DetectionLevel( WorldPosition.Distance( target.WorldPosition ) / U, Exterior, CanSee( target ), moving, running, 0,
-			OblivionTargets.InCombat( Scene, target ), OblivionTargets.LightOn( Scene, target ), Stats?.Sneak ?? 5,
-			sneaking ? OblivionTargets.PlayerSneak : 0, sneaking, attacked );
+		return Formulas.DetectionLevel( WorldPosition.Distance( target.WorldPosition ) / U, exterior, CanSee( target ), moving, running, 0,
+			OblivionTargets.InCombat( Scene, target ), OblivionTargets.LightOn( Scene, target ),
+			Formulas.LuckModifiedSkill( Stats?.Sneak ?? 5, Stats?.Luck ?? 50 ), // the callers pass luck-modified skills
+			sneaking ? Formulas.LuckModifiedSkill( OblivionTargets.PlayerSneak, OblivionTargets.PlayerLuck ) : 0, sneaking, attacked );
 	}
 
 	/// <summary>
@@ -217,33 +277,47 @@ partial class OblivionCreatureNpc
 
 		if ( CombatTarget.IsValid() && !MayTarget( CombatTarget ) ) { StopCombat( "notarget is on" ); return; }
 		if ( Fleeing && FleeFrom.IsValid() && !MayTarget( FleeFrom ) ) { StopCombat( "notarget is on" ); return; }
+		bool exterior = Exterior;
 		if ( CombatTarget.IsValid() )
 		{
 			if ( !OblivionTargets.IsAlive( CombatTarget ) ) { StopCombat( "its target died" ); return; }
-			if ( DetectionOf( CombatTarget ) > Formulas.MinCombatDetection ) _sinceDetected = 0;
+			if ( DetectionOf( CombatTarget, exterior ) > Formulas.MinCombatDetection ) _sinceDetected = 0;
 			else if ( _sinceDetected > Formulas.LoseTargetTime && !Fleeing ) StopCombat( "it lost track of its target" );
 			return;
 		}
 		if ( CombatTarget is not null ) { StopCombat( "its target is gone" ); return; }
 
 		// the nearest actor it detects and wants to fight (the game's high process checks every actor near it)
-		float maxDistance = Formulas.MaxDetectionDistance( Exterior );
-		var candidates = OblivionTargets.Actors( Scene )
-			.Where( a => a.Root != GameObject.Root && MayTarget( a ) && OblivionTargets.IsAlive( a ) )
-			.Select( a => (Actor: a, Distance: WorldPosition.Distance( a.WorldPosition ) / U) )
-			.Where( a => a.Distance <= maxDistance )
-			.OrderBy( a => a.Distance );
-		foreach ( var (actor, distance) in candidates )
+		_candidates.Clear();
+		float maxDistance = Formulas.MaxDetectionDistance( exterior ) * U;
+		float maxSquared = maxDistance * maxDistance;
+		var me = WorldPosition;
+		var root = GameObject.Root;
+		void Consider( GameObject actor )
+		{
+			float squared = me.DistanceSquared( actor.WorldPosition );
+			if ( squared > maxSquared || actor.Root == root || !MayTarget( actor ) || !OblivionTargets.IsAlive( actor ) ) return;
+			_candidates.Add( (actor, MathF.Sqrt( squared ) / U) );
+		}
+		foreach ( var player in OblivionTargets.Players( Scene ) ) Consider( player );
+		foreach ( var npc in Scene.GetAll<BaseNpc>() )
+			if ( npc.IsValid() && npc.Health > 0 ) Consider( npc.GameObject );
+		_candidates.Sort( ( a, b ) => a.Distance.CompareTo( b.Distance ) );
+		foreach ( var (actor, distance) in _candidates )
 		{
 			float disposition = DispositionTo( actor );
 			float engage = Formulas.WantsEngageCombat( Stats.Aggression, disposition, distance );
 			if ( engage <= 0 ) continue;
-			float detection = DetectionOf( actor );
+			float detection = DetectionOf( actor, exterior );
 			if ( detection <= Formulas.SeenMin ) continue;
 			EnterCombat( actor.Root, $"detected at {distance:0} units (detection {detection:0}, disposition {disposition:0}, engage {engage:0})" );
+			_candidates.Clear();
 			return;
 		}
+		_candidates.Clear();
 	}
+
+	readonly List<(GameObject Actor, float Distance)> _candidates = new();
 
 	void EnterCombat( GameObject target, string why )
 	{
@@ -274,7 +348,7 @@ partial class OblivionCreatureNpc
 	{
 		if ( Stats is null || _cornered || !CombatTarget.IsValid() ) return;
 		float health = MaxHealth > 0 ? Health / MaxHealth : 1;
-		bool flee = Formulas.ChoosesFlee( Stats.Confidence, health, AttackDamage );
+		bool flee = ChoosesFlee( health );
 		if ( flee && !Fleeing )
 		{
 			Fleeing = true;
@@ -282,7 +356,7 @@ partial class OblivionCreatureNpc
 			_sinceFleeStart = 0;
 			_sinceThreatNear = 0;
 			_hitsWhileFleeing = 0;
-			Log( $"flees (flee score {Formulas.FleeScore( Stats.Confidence, health ):0.0} over melee {Formulas.MeleeScore( AttackDamage ):0.0}, health {health:P0})" );
+			Log( $"flees (flee score {Formulas.FleeScore( Stats.Confidence, health ):0.0} over melee {MeleeScore:0.0}, health {health:P0})" );
 		}
 	}
 
@@ -337,8 +411,18 @@ partial class OblivionCreatureNpc
 
 	public bool PlayingAction => _action is not null && Time.Now < _actionUntil;
 
-	public IReadOnlyDictionary<string, ActorSequence> Sequences =>
-		ActorLocomotion.Sequences( Renderer?.Model?.ResourcePath ) ?? ActorLocomotion.Sequences( Renderer?.Model?.Name );
+	/// <summary>Counts the actions played: a task tells by it whether its action is still the one playing.</summary>
+	public int ActionSerial { get; private set; }
+
+	/// <summary>The playing model's sequences (looked up once per model).</summary>
+	public IReadOnlyDictionary<string, ActorSequence> Sequences
+	{
+		get
+		{
+			RefreshModel();
+			return _sequences;
+		}
+	}
 
 	/// <summary>The first of the group's names this model has: the hand-to-hand version first, as the game's unarmed groups.</summary>
 	public string FindSequence( params string[] names )
@@ -365,6 +449,7 @@ partial class OblivionCreatureNpc
 		Renderer.Sequence.PlaybackRate = rate;
 		Renderer.Sequence.Time = 0;
 		_action = name;
+		ActionSerial++;
 		_actionUntil = Time.Now + Math.Max( sequence.Duration / rate, 0.2f );
 		_sequence = name;
 		_sinceSequenceChange = 0;
@@ -412,24 +497,20 @@ partial class OblivionCreatureNpc
 		_action = null;
 	}
 
-	string[] _animatedMorphs;
-
 	/// <summary>
 	/// The morph weights the playing sequence drives (the .kf files' NiGeomMorpherController blocks: the mud crab's eye
 	/// stalks, the rat's bite, a dog panting); morphs it doesn't drive go back to 0, the part's own rest.
 	/// </summary>
 	void ApplyMorphs()
 	{
-		if ( !Renderer.IsValid() ) return;
-		_animatedMorphs ??= ActorLocomotion.AnimatedMorphs( Renderer.Model?.ResourcePath ) is { Length: > 0 } m ? m : ActorLocomotion.AnimatedMorphs( Renderer.Model?.Name );
-		if ( _animatedMorphs.Length == 0 ) return;
+		if ( !Renderer.IsValid() || _animatedMorphs.Length == 0 ) return;
 		var sequence = Renderer.Sequence.Name is { } name ? Sequences?.GetValueOrDefault( name ) : null;
 		float time = sequence is null ? 0 : Renderer.Sequence.TimeNormalized * sequence.Duration;
 		foreach ( var morph in _animatedMorphs )
 			Renderer.Morphs.Set( morph, sequence?.MorphWeight( morph, time, false ) ?? 0 );
 	}
 
-	void Log( string text ) => Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: creature '{GameObject.Name}' ({Stats?.EditorId}) {text}" );
+	void Log( string text ) => OblivionLog.Info( $"creature '{GameObject.Name}' ({Stats?.EditorId}) {text}" );
 }
 
 /// <summary>Fighting its combat target: close in, then attack or hold by the game's melee decision.</summary>
@@ -456,7 +537,12 @@ sealed class OblivionMeleeTask : BaseTask
 	float _waitUntil;
 	bool _held, _hitDone, _leftNext;
 	float _hitAt = -1;
+	int _swingAction = -1;
 	GameObject _swingAt;
+	// the last path ordered towards the target: a new one only when it has moved or a moment has passed
+	bool _moveOrdered;
+	Vector3 _movedTowards;
+	float _moveOrderedAt;
 
 	protected override TaskResult OnUpdate()
 	{
@@ -467,6 +553,9 @@ sealed class OblivionMeleeTask : BaseTask
 		var formulas = OblivionCreatureNpc.Formulas;
 		float reach = npc.ReachGame;
 		float gap = npc.GapTo( target );
+
+		// a swing something else replaced (drawing or sheathing) never lands
+		if ( _hitAt >= 0 && npc.ActionSerial != _swingAction ) _hitAt = -1;
 
 		// a swing in progress: keep facing, land it at its Hit key
 		if ( npc.PlayingAction )
@@ -482,15 +571,24 @@ sealed class OblivionMeleeTask : BaseTask
 
 		if ( gap > reach )
 		{
-			navigation?.MoveTo( target.WorldPosition, reach * 0.75f * U, navigation.RunSpeed, target );
+			var at = target.WorldPosition;
+			if ( !_moveOrdered || at.Distance( _movedTowards ) > 32 || Time.Now - _moveOrderedAt > 0.25f )
+			{
+				navigation?.MoveTo( at, reach * 0.75f * U, navigation.RunSpeed, target );
+				_moveOrdered = true;
+				_movedTowards = at;
+				_moveOrderedAt = Time.Now;
+			}
 			return TaskResult.Running;
 		}
 
+		_moveOrdered = false;
 		navigation?.Stop();
 		npc.FaceTowards( target );
-		if ( Time.Now < _waitUntil ) return TaskResult.Running;
+		// not while its weapon is still coming out (or going away)
+		if ( Time.Now < _waitUntil || !npc.WeaponReady ) return TaskResult.Running;
 
-		var (attack, hold) = formulas.MeleeScores( npc.Stats?.HandToHand ?? 50, false, false );
+		var (attack, hold) = formulas.MeleeScores( npc.AttackSkill, false, false );
 		float roll = (float)_random.NextDouble() * (attack + hold);
 		if ( (roll < attack || _held) && npc.AngleTo( target ) < formulas.HitConeAngle )
 		{
@@ -526,6 +624,7 @@ sealed class OblivionMeleeTask : BaseTask
 			return;
 		}
 		_swingAt = target;
+		_swingAction = npc.ActionSerial;
 		_hitDone = false;
 		float rate = npc.AttackSpeed;
 		_hitAt = Time.Now + (sequence.Hit ?? sequence.Duration * 0.5f) / rate;
@@ -547,6 +646,8 @@ sealed class OblivionFleeTask : BaseTask
 {
 	static readonly Random _random = new();
 	Vector3? _goal;
+	/// <summary>No new goal before this (game time): a moment after picking one, half a second after finding none.</summary>
+	float _pickAfter;
 
 	protected override TaskResult OnUpdate()
 	{
@@ -555,11 +656,12 @@ sealed class OblivionFleeTask : BaseTask
 		var navigation = npc.GetComponent<NavigationLayer>();
 		var threat = npc.FleeFrom;
 		bool arrived = _goal is { } g && npc.WorldPosition.WithZ( 0 ).Distance( g.WithZ( 0 ) ) < 40;
-		if ( _goal is null || arrived || navigation?.IsMoving == false )
+		if ( (_goal is null || arrived || navigation?.IsMoving == false) && Time.Now >= _pickAfter )
 		{
+			_goal = null;
 			var away = threat.IsValid() ? (npc.WorldPosition - threat.WorldPosition).WithZ( 0 ).Normal : Vector3.Forward;
 			if ( away.Length < 0.1f ) away = Vector3.Forward;
-			float distance = OblivionCreatureNpc.Formulas.FleeDistance( true ) * OblivionUnits.Scale * 0.5f;
+			float distance = OblivionCreatureNpc.Formulas.FleeDistance( npc.Exterior ) * OblivionUnits.Scale * 0.5f;
 			for ( int tries = 0; tries < 8; tries++ )
 			{
 				var direction = Rotation.FromYaw( ((float)_random.NextDouble() - 0.5f) * 90 ) * away;
@@ -569,7 +671,13 @@ sealed class OblivionFleeTask : BaseTask
 					break;
 				}
 			}
-			if ( _goal is { } goal ) navigation?.MoveTo( goal, 20, navigation.RunSpeed, null );
+			if ( _goal is { } goal )
+			{
+				navigation?.MoveTo( goal, 20, navigation.RunSpeed, null );
+				_pickAfter = Time.Now + 0.25f; // the path takes a moment to start moving it
+			}
+			else
+				_pickAfter = Time.Now + 0.5f; // nowhere to go: try again shortly, not every frame
 		}
 		return TaskResult.Running;
 	}

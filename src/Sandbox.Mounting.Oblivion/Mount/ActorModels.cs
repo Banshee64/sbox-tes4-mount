@@ -25,7 +25,7 @@ struct SkinnedVertex
 /// <summary>A creature or character decoded for building: its skeleton, skinned parts and baked animations.</summary>
 sealed class PreparedActor
 {
-	public sealed record Bone( string Name, string Parent, Vector3 Position, Rotation Rotation, Transform Local );
+	public sealed record Bone( string Name, string Parent, Vector3 Position, Rotation Rotation );
 	public sealed record Part( PreparedModel.Part Material, SkinnedVertex[] Vertices, List<(string Name, MorphDelta[] Deltas)> Morphs = null );
 	/// <summary>A baked sequence; <paramref name="MoveSpeed"/> is how fast its accumulation root travels across the ground
 	/// (s&amp;box units a second), which the game matches its playback rate to.</summary>
@@ -47,6 +47,16 @@ sealed class PreparedActor
 	/// <summary>Model-space centres of the eyes and the mouth, for the faceposer's eyes/mouth attachments; empty for creatures.</summary>
 	public List<Vector3> Eyes = new();
 	public Vector3? Mouth;
+	/// <summary>The skeleton NIF it was built on and its named nodes (bind pose), for baking animations onto it.</summary>
+	public string SkeletonPath;
+	public Dictionary<string, NifNode> Nodes;
+
+	/// <summary>The same body (shared, not copied) with these animations: an actor's animated model beside its ragdoll one.</summary>
+	public PreparedActor WithAnimations( List<Animation> animations ) => new()
+	{
+		Name = Name, Bones = Bones, Parts = Parts, Animations = animations, Bodies = Bodies, Joints = Joints, Hull = Hull,
+		Eyes = Eyes, Mouth = Mouth, SkeletonPath = SkeletonPath, Nodes = Nodes,
+	};
 }
 
 /// <summary>
@@ -70,10 +80,17 @@ static class ActorModels
 	/// <summary>A FaceGen part's facial shapes: per shape, an offset per vertex of <paramref name="Data"/>, in the NIF's space.</summary>
 	public sealed record FaceShapes( NifGeometryData Data, List<(string Name, System.Numerics.Vector3[] Offsets)> Shapes );
 
-	/// <summary>Baked animations by skeleton and file: characters share theirs.</summary>
+	/// <summary>Baked animations by skeleton and file: characters share theirs. Kept while the mount is: a remount clears it.</summary>
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<PreparedActor.Animation>> _animations = new();
 
-	public static PreparedActor Prepare( OblivionMount mount, string name, string skeletonPath, IEnumerable<PartSource> parts, IEnumerable<(string Name, string Path)> animations )
+	/// <summary>Forgets the last mount's baked animations.</summary>
+	public static void Reset() => _animations.Clear();
+
+	public static PreparedActor Prepare( OblivionMount mount, string name, string skeletonPath, IEnumerable<PartSource> parts, IEnumerable<(string Name, string Path)> animations ) =>
+		WithAnimations( mount, PrepareBody( mount, name, skeletonPath, parts ), animations );
+
+	/// <summary>An actor's skeleton, skinned parts and ragdoll, without animations.</summary>
+	public static PreparedActor PrepareBody( OblivionMount mount, string name, string skeletonPath, IEnumerable<PartSource> parts )
 	{
 		var skeletonNif = NifFile.Read( mount.Archives.Read( skeletonPath ) );
 		var skeleton = NifModel.NamedNodeWorlds( skeletonNif );
@@ -88,9 +105,8 @@ static class ActorModels
 		{
 			if ( depth > 64 || string.IsNullOrEmpty( node.Name ) || boneIndex.ContainsKey( node.Name ) || actor.Bones.Count >= 255 ) return;
 			var world = skeleton[node.Name];
-			var local = new NifTransform( node.Translation, node.Rotation, node.Scale );
 			boneIndex[node.Name] = actor.Bones.Count;
-			actor.Bones.Add( new PreparedActor.Bone( node.Name, parent, OblivionUnits.ToSbox( world.Translation ), ToRotation( world.Rotation ), ToTransform( local ) ) );
+			actor.Bones.Add( new PreparedActor.Bone( node.Name, parent, OblivionUnits.ToSbox( world.Translation ), ToRotation( world.Rotation ) ) );
 			foreach ( int child in node.Children )
 				if ( byIndex.GetValueOrDefault( child ) is NifNode next )
 					AddBones( next, node.Name, depth + 1 );
@@ -201,19 +217,28 @@ static class ActorModels
 			actor.Hull.Boxes.Add( ((min + max) / 2, (max - min) / 2, System.Numerics.Quaternion.Identity) );
 		}
 
-		// Animations: each .kf sampled at FrameRate, bones it doesn't drive held at their bind pose
-		var nodes = new Dictionary<string, NifNode>( StringComparer.OrdinalIgnoreCase );
+		// the skeleton's named nodes, for baking animations onto it
+		actor.SkeletonPath = skeletonPath;
+		actor.Nodes = new Dictionary<string, NifNode>( StringComparer.OrdinalIgnoreCase );
 		foreach ( var node in skeletonNif.Blocks.OfType<NifNode>() )
-			if ( node.Name is { Length: > 0 } ) nodes.TryAdd( node.Name, node );
-		var bones = string.Join( "|", actor.Bones.Select( b => b.Name ) ).GetHashCode();
+			if ( node.Name is { Length: > 0 } ) actor.Nodes.TryAdd( node.Name, node );
+		return actor;
+	}
+
+	/// <summary>The body with these animations baked onto its skeleton: each .kf sampled at FrameRate, bones it doesn't drive
+	/// held at their bind pose. The body itself is shared, not changed.</summary>
+	public static PreparedActor WithAnimations( OblivionMount mount, PreparedActor body, IEnumerable<(string Name, string Path)> animations )
+	{
+		var baked = new List<PreparedActor.Animation>();
+		var bones = string.Join( "|", body.Bones.Select( b => b.Name ) ).GetHashCode();
 		foreach ( var (animationName, path) in animations )
 		{
 			if ( !mount.Archives.TryGet( path, out _ ) ) continue;
-			var key = $"{skeletonPath}|{bones}|{path}|{animationName}";
-			var baked = _animations.GetOrAdd( key, _ => new Lazy<PreparedActor.Animation>( () => Bake( mount, actor, nodes, animationName, path, name ) ) ).Value;
-			if ( baked is not null ) actor.Animations.Add( baked );
+			var key = $"{body.SkeletonPath}|{bones}|{path}|{animationName}";
+			var animation = _animations.GetOrAdd( key, _ => new Lazy<PreparedActor.Animation>( () => Bake( mount, body, body.Nodes, animationName, path, body.Name ) ) ).Value;
+			if ( animation is not null ) baked.Add( animation );
 		}
-		return actor;
+		return body.WithAnimations( baked );
 	}
 
 	/// <summary>Bones whose bodies aren't limbs: the sheath and quiver placeholders hang off the pelvis with nothing drawn.</summary>
@@ -280,19 +305,34 @@ static class ActorModels
 				var animation = NifAnimation.Read( NifFile.Read( mount.Archives.Read( path ) ) );
 				var accumRoot = AccumulationRoot( nodes );
 				int frames = Math.Max( 2, (int)MathF.Ceiling( animation.Duration * FrameRate ) + 1 );
+				// per bone, once: its bind pose, its track, and whether it's the accumulation root
+				int boneCount = actor.Bones.Count;
+				var bindT = new System.Numerics.Vector3[boneCount];
+				var bindQ = new System.Numerics.Quaternion[boneCount];
+				var bindS = new float[boneCount];
+				var tracks = new NifTrack[boneCount];
+				var isRoot = new bool[boneCount];
+				for ( int b = 0; b < boneCount; b++ )
+				{
+					var bone = actor.Bones[b];
+					var bind = nodes[bone.Name];
+					bindT[b] = bind.Translation;
+					bindQ[b] = new NifTransform( default, bind.Rotation, 1 ).Rotation;
+					bindS[b] = bind.Scale == 0 ? 1 : bind.Scale;
+					tracks[b] = animation.Tracks.GetValueOrDefault( bone.Name );
+					isRoot[b] = b == 0 || string.Equals( bone.Name, accumRoot, StringComparison.OrdinalIgnoreCase );
+				}
 				var baked = new Transform[frames][];
 				for ( int f = 0; f < frames; f++ )
 				{
 					float time = animation.Start + Math.Min( f / FrameRate, animation.Duration );
-					var frame = baked[f] = new Transform[actor.Bones.Count];
-					for ( int b = 0; b < actor.Bones.Count; b++ )
+					var frame = baked[f] = new Transform[boneCount];
+					for ( int b = 0; b < boneCount; b++ )
 					{
-						var bone = actor.Bones[b];
-						var bind = nodes[bone.Name];
-						var t = bind.Translation;
-						var q = new NifTransform( default, bind.Rotation, 1 ).Rotation;
-						float s = bind.Scale == 0 ? 1 : bind.Scale;
-						if ( animation.Tracks.TryGetValue( bone.Name, out var track ) )
+						var t = bindT[b];
+						var q = bindQ[b];
+						float s = bindS[b];
+						if ( tracks[b] is { } track )
 						{
 							var pose = track.Sample( time );
 							t = pose.Translation ?? t;
@@ -300,8 +340,8 @@ static class ActorModels
 							s = pose.Scale ?? s;
 						}
 						// Bip01 is the accumulation root: its horizontal travel is root motion the game moves the reference by
-						if ( b == 0 || string.Equals( bone.Name, accumRoot, StringComparison.OrdinalIgnoreCase ) )
-							t = new System.Numerics.Vector3( bind.Translation.X, bind.Translation.Y, t.Z );
+						if ( isRoot[b] )
+							t = new System.Numerics.Vector3( bindT[b].X, bindT[b].Y, t.Z );
 						frame[b] = new Transform( OblivionUnits.ToSbox( t ), new Rotation( q.X, q.Y, q.Z, q.W ), s );
 					}
 				}
@@ -425,8 +465,9 @@ static class ActorModels
 			builder.AddBone( Bone( bone.Name ), bone.Position, bone.Rotation, Bone( bone.Parent ) );
 		// eyes and mouth on the head, facing the way the face does: the faceposer frames its close-up and handles by them
 		var headBone = actor.Bones.FirstOrDefault( b => b.Name == "Bip01 Head" );
-		if ( actor.Eyes.Count > 0 || actor.Mouth is not null )
-			_faceLog = $"{actor.Eyes.Count} eyes, mouth {actor.Mouth?.ToString() ?? "none"}, head bone {(headBone is null ? "missing" : headBone.Position.ToString())}";
+		string faceLog = OblivionLog.DebugEnabled && (actor.Eyes.Count > 0 || actor.Mouth is not null)
+			? $"{actor.Eyes.Count} eyes, mouth {actor.Mouth?.ToString() ?? "none"}, head bone {(headBone is null ? "missing" : headBone.Position.ToString())}"
+			: null;
 		if ( actor.Eyes.Count == 2 && actor.Mouth is { } mouthAt && headBone is { } head )
 		{
 			var eyesAt = (actor.Eyes[0] + actor.Eyes[1]) * 0.5f;
@@ -440,7 +481,7 @@ static class ActorModels
 				var mouth = headFrame.ToLocal( new Transform( mouthAt, rotation ) );
 				builder.AddAttachment( "eyes", eyes.Position, eyes.Rotation, Bone( head.Name ) );
 				builder.AddAttachment( "mouth", mouth.Position, mouth.Rotation, Bone( head.Name ) );
-				_faceLog += $"; eyes at {eyesAt}, mouth at {mouthAt}, facing {facing.Normal}";
+				if ( faceLog is not null ) faceLog += $"; eyes at {eyesAt}, mouth at {mouthAt}, facing {facing.Normal}";
 			}
 		}
 		foreach ( var part in actor.Parts )
@@ -506,22 +547,12 @@ static class ActorModels
 		ActorLocomotion.RegisterSequences( resourceName, actor.Animations.ToDictionary( a => a.Name, a => new ActorSequence( a.Duration, a.TextKeys ?? [],
 			a.Morphs?.Where( m => modelMorphs.Contains( m.Key ) ).ToDictionary( m => m.Key, m => m.Value, StringComparer.OrdinalIgnoreCase ), a.FrameRate ), StringComparer.OrdinalIgnoreCase ),
 			modelMorphs.Where( m => m.Contains( '|' ) ).ToArray() );
-		if ( _faceLog is not null && _loggedFaces.Add( resourceName ) )
-			Log( $"{resourceName}: face {_faceLog}; attachments read back: eyes {model.Attachments.GetTransform( "eyes" )?.Position.ToString() ?? "none"}, mouth {model.Attachments.GetTransform( "mouth" )?.Position.ToString() ?? "none"} ({model.Attachments.Count} in all)" );
-		_faceLog = null;
+		if ( faceLog is not null )
+			OblivionLog.Debug( $"{resourceName}: face {faceLog}; attachments read back: eyes {model.Attachments.GetTransform( "eyes" )?.Position.ToString() ?? "none"}, mouth {model.Attachments.GetTransform( "mouth" )?.Position.ToString() ?? "none"} ({model.Attachments.Count} in all)" );
 		return model;
 	}
-	[ThreadStatic] static string _faceLog;
-	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _loggedFacesSet = new();
-	static class _loggedFaces { public static bool Add( string s ) => _loggedFacesSet.TryAdd( s, 0 ); }
 
 	static Rotation ToRotation( System.Numerics.Quaternion q ) => new( q.X, q.Y, q.Z, q.W );
 
-	static Transform ToTransform( NifTransform t )
-	{
-		var q = t.Rotation;
-		return new Transform( OblivionUnits.ToSbox( t.Translation ), new Rotation( q.X, q.Y, q.Z, q.W ), t.Scale );
-	}
-
-	static void Log( string message ) => Sandbox.Internal.GlobalGameNamespace.Log.Warning( $"Oblivion: {message}" );
+	static void Log( string message ) => OblivionLog.Info( message );
 }
