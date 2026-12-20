@@ -73,8 +73,12 @@ public sealed record PlacedReference(
 	float Scale,
 	uint RecordFlags,
 	uint EnableParent,
-	bool OppositeOfParent )
+	bool OppositeOfParent,
+	byte SeedIndex = PlacedReference.NoSeed )
 {
+	/// <summary>No XSED: the game picks one of the tree's seeds at random (TESObjectTREE::GetSeedAtIndex(0xFF)).</summary>
+	public const byte NoSeed = 0xFF;
+
 	public bool InitiallyDisabled => (RecordFlags & RecordHeader.FlagInitiallyDisabled) != 0;
 	public bool Persistent => (RecordFlags & RecordHeader.FlagPersistent) != 0;
 
@@ -118,6 +122,7 @@ public static class CellReferences
 	static readonly uint REFR = FourCC.Of( "REFR" );
 	static readonly uint NAME = FourCC.Of( "NAME" );
 	static readonly uint XSCL = FourCC.Of( "XSCL" );
+	static readonly uint XSED = FourCC.Of( "XSED" );
 	static readonly uint XESP = FourCC.Of( "XESP" );
 
 	/// <summary>The REFRs directly in a group (a cell's temporary, persistent or visible-distant children); deleted ones are left out.</summary>
@@ -140,6 +145,7 @@ public static class CellReferences
 	{
 		uint name = 0, parent = 0;
 		bool opposite = false;
+		byte seed = PlacedReference.NoSeed;
 		float scale = 1;
 		Vector3 position = default, angles = default;
 		bool placed = false;
@@ -147,6 +153,7 @@ public static class CellReferences
 		{
 			if ( sub.Type == NAME && sub.Data.Length >= 4 ) name = sub.AsUInt32();
 			else if ( sub.Type == XSCL && sub.Data.Length >= 4 ) scale = sub.AsSingle();
+			else if ( sub.Type == XSED && sub.Data.Length >= 1 ) seed = sub.Span[0]; // a tree's seed index (1 byte; a few are 4)
 			else if ( sub.Type == XESP && sub.Data.Length >= 8 ) { parent = sub.AsUInt32(); opposite = (sub.Span[4] & 1) != 0; }
 			else if ( sub.Type == FourCC.DATA && sub.Data.Length >= 24 )
 			{
@@ -158,7 +165,7 @@ public static class CellReferences
 		if ( name == 0 || !placed || !float.IsFinite( position.X + position.Y + position.Z ) )
 			return null;
 		if ( !float.IsFinite( angles.X + angles.Y + angles.Z ) ) angles = default; // as TESObjectREFR does
-		return new PlacedReference( record.FormId, name, position, angles, scale, record.Header.Flags, parent, opposite );
+		return new PlacedReference( record.FormId, name, position, angles, scale, record.Header.Flags, parent, opposite, seed );
 	}
 }
 

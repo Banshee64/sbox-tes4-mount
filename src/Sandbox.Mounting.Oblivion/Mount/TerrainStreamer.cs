@@ -53,6 +53,7 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 	WorldCells _cells;
 	DistantLand _distantLand;
 	DistantObjects _distantObjects;
+	DistantTrees _distantTrees;
 	bool _loggedDistantLand;
 	(int X, int Y)? _lastCentre;
 	bool _warnedNoFocus;
@@ -300,11 +301,16 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		int budget = ObjectsPerFrame;
 		_distantObjects.Update( focus, LoadRadius + DistantObjects.GridDistantCount,
 			key => _slots.TryGetValue( key, out var slot ) && slot.ObjectsDone && slot.Object.IsValid(), ref budget );
+
+		// Until loaded cells grow their own SpeedTree trees, their billboards stay as stand-ins
+		_distantTrees ??= new DistantTrees( mount, _cells, GameObject );
+		_distantTrees.Update( focus, LoadRadius + DistantTrees.GridDistantTreeRange, _ => false, 4 );
 	}
 
 	protected override void OnDestroy()
 	{
 		_distantObjects?.Destroy();
+		_distantTrees?.Destroy();
 		foreach ( var slot in _slots.Values )
 			slot.Object?.Destroy();
 		_slots.Clear();
