@@ -10,6 +10,7 @@ namespace Oblivion.Formats.Nif;
 using Vector2 = System.Numerics.Vector2;
 using Vector3 = System.Numerics.Vector3;
 using Vector4 = System.Numerics.Vector4;
+using Quaternion = System.Numerics.Quaternion;
 
 /// <summary>
 /// A Gamebryo NIF as Oblivion ships them: 20.0.0.4 / 20.0.0.5 (user version 11) and the older 10.1.0.106 / 10.2.0.0 (user
@@ -110,7 +111,7 @@ public sealed class NifFile
 				var geometry = new NifGeometry { Type = type };
 				ReadAVObject( r, geometry );
 				geometry.DataRef = r.I32();
-				r.I32(); // skin instance
+				geometry.SkinInstanceRef = r.I32();
 				if ( r.U8() != 0 ) { r.String(); r.I32(); } // shader
 				return geometry;
 			}
@@ -231,12 +232,20 @@ public sealed class NifFile
 				block.Binary = r.Take( (int)r.U32() ).ToArray();
 				return block;
 			}
-			case "NiTextKeyExtraData":
+			case "BSBound":
 			{
 				var block = new NifExtraData { Type = type };
 				block.Name = r.String();
+				r.Skip( 24 ); // centre, half extents
+				return block;
+			}
+			case "NiTextKeyExtraData":
+			{
+				var block = new NifTextKeys { Type = type };
+				block.Name = r.String();
 				int keys = (int)r.U32();
-				for ( int i = 0; i < keys; i++ ) { r.F32(); r.String(); }
+				block.Keys = new (float, string)[keys];
+				for ( int i = 0; i < keys; i++ ) block.Keys[i] = (r.F32(), r.String());
 				return block;
 			}
 			case "BSFurnitureMarker":
@@ -250,11 +259,17 @@ public sealed class NifFile
 			// Havok collision (Oblivion's Havok 550 layouts; world units in Havok units, 1/7 of a game unit)
 			case "bhkCollisionObject":
 			case "bhkSPCollisionObject":
+			case "bhkBlendCollisionObject":
 			{
 				var block = new NifCollisionObject { Type = type };
 				r.I32(); // target
 				r.U16(); // flags
 				block.Body = r.I32();
+				if ( type == "bhkBlendCollisionObject" )
+				{
+					r.F32(); r.F32(); // heir gain, velocity gain
+					if ( r.BsVersion < 9 ) r.Skip( 8 );
+				}
 				return block;
 			}
 			case "bhkRigidBody":
@@ -288,10 +303,17 @@ public sealed class NifFile
 				r.I32(); // object palette
 				return Skipped( type );
 			case "NiControllerSequence":
-				ReadControllerSequence( r );
-				return Skipped( type );
-			case "NiTransformController":
+				return ReadControllerSequence( r, type );
 			case "NiKeyframeController":
+			{
+				// before interpolators (10.1.0.104): the keyframe data is the controller's own
+				ReadInterpController( r );
+				var block = new NifKeyframeController { Type = type };
+				if ( r.Version <= 0x0A010067 ) block.DataRef = r.I32();
+				else block.InterpolatorRef = r.I32();
+				return block;
+			}
+			case "NiTransformController":
 			case "NiAlphaController":
 			case "NiVisController":
 				ReadSingleInterpController( r );
@@ -335,11 +357,78 @@ public sealed class NifFile
 				}
 				return Skipped( type );
 			}
-			case "NiTransformInterpolator":
-				r.Skip( 32 );
-				if ( r.Version <= 0x0A01006D ) r.Skip( 3 ); // TRS valid
-				r.I32();
+			case "NiBSplineTransformInterpolator":
+			case "NiBSplineCompTransformInterpolator":
+			{
+				var block = new NifBSplineTransformInterpolator { Type = type };
+				block.Start = r.F32(); block.Stop = r.F32();
+				block.DataRef = r.I32(); block.BasisRef = r.I32();
+				block.Translation = r.Vec3();
+				float w = r.F32(), x = r.F32(), y = r.F32(), z = r.F32();
+				block.Rotation = new Quaternion( x, y, z, w );
+				block.Scale = r.F32();
+				block.TranslationHandle = r.U32(); block.RotationHandle = r.U32(); block.ScaleHandle = r.U32();
+				if ( type == "NiBSplineCompTransformInterpolator" )
+				{
+					block.Compressed = true;
+					for ( int i = 0; i < 6; i++ ) block.Scalars[i] = r.F32();
+				}
+				return block;
+			}
+			case "NiBoneLODController":
+			case "NiBSBoneLODController":
+			{
+				ReadTimeController( r );
+				r.U32(); // LOD
+				int lods = (int)r.U32();
+				r.U32(); // node groups
+				for ( int i = 0; i < lods; i++ ) r.Skip( 4 * (int)r.U32() );
+				if ( r.BsVersion == 0 ) // shape groups: non-Bethesda streams only
+				{
+					int groups = (int)r.U32();
+					for ( int i = 0; i < groups; i++ ) r.Skip( 8 * (int)r.U32() );
+					r.Skip( 4 * (int)r.U32() );
+				}
 				return Skipped( type );
+			}
+			case "bhkBlendController":
+				ReadTimeController( r );
+				r.U32(); // keys
+				return Skipped( type );
+			case "NiBSplineFloatInterpolator":
+			case "NiBSplineCompFloatInterpolator":
+				r.Skip( 8 + 8 + 4 + 4 ); // times, data, basis, value, handle
+				if ( type == "NiBSplineCompFloatInterpolator" ) r.Skip( 8 );
+				return Skipped( type );
+			case "NiBSplinePoint3Interpolator":
+			case "NiBSplineCompPoint3Interpolator":
+				r.Skip( 8 + 8 + 12 + 4 );
+				if ( type == "NiBSplineCompPoint3Interpolator" ) r.Skip( 8 );
+				return Skipped( type );
+			case "NiBSplineData":
+			{
+				var block = new NifBSplineData { Type = type };
+				int floats = (int)r.U32();
+				block.Floats = new float[floats];
+				for ( int i = 0; i < floats; i++ ) block.Floats[i] = r.F32();
+				int shorts = (int)r.U32();
+				block.Compact = new short[shorts];
+				for ( int i = 0; i < shorts; i++ ) block.Compact[i] = (short)r.U16();
+				return block;
+			}
+			case "NiBSplineBasisData":
+				return new NifBSplineBasis { Type = type, ControlPoints = (int)r.U32() };
+			case "NiTransformInterpolator":
+			{
+				var block = new NifTransformInterpolator { Type = type };
+				block.Translation = r.Vec3();
+				float w = r.F32(), x = r.F32(), y = r.F32(), z = r.F32();
+				block.Rotation = new Quaternion( x, y, z, w );
+				block.Scale = r.F32();
+				if ( r.Version <= 0x0A01006D ) r.Skip( 3 ); // TRS valid
+				block.DataRef = r.I32();
+				return block;
+			}
 			case "NiFloatInterpolator": r.F32(); r.I32(); return Skipped( type );
 			case "NiBoolInterpolator":
 			case "NiBoolTimelineInterpolator": r.U8(); r.I32(); return Skipped( type );
@@ -364,27 +453,47 @@ public sealed class NifFile
 			case "NiTransformData":
 			case "NiKeyframeData":
 			{
+				var block = new NifTransformData { Type = type };
 				int rotations = (int)r.U32();
 				if ( rotations > 0 )
 				{
 					uint kind = r.U32();
+					block.RotationKind = kind;
 					if ( kind == 4 )
 					{
-						for ( int axis = 0; axis < 3; axis++ ) ReadKeyGroup( r, 4 );
+						if ( r.Version <= 0x0A010000 ) r.F32(); // order
+						block.EulerKeys = new NifKeys<float>[3];
+						for ( int axis = 0; axis < 3; axis++ ) block.EulerKeys[axis] = ReadFloatKeys( r );
 					}
 					else
-						r.Skip( rotations * (4 + 16 + (kind == 3 ? 12 : 0)) );
+					{
+						block.RotationKeys = new NifQuatKey[rotations];
+						for ( int i = 0; i < rotations; i++ )
+						{
+							float t = r.F32();
+							float w = r.F32(), x = r.F32(), y = r.F32(), z = r.F32();
+							var key = new NifQuatKey( t, new Quaternion( x, y, z, w ), default );
+							if ( kind == 3 ) key = key with { Tbc = r.Vec3() };
+							block.RotationKeys[i] = key;
+						}
+					}
 				}
-				ReadKeyGroup( r, 12 ); // translations
-				ReadKeyGroup( r, 4 );  // scales
-				return Skipped( type );
+				block.TranslationKeys = ReadVectorKeys( r );
+				block.ScaleKeys = ReadFloatKeys( r );
+				return block;
 			}
 			case "NiFloatData": ReadKeyGroup( r, 4 ); return Skipped( type );
 			case "NiPosData": ReadKeyGroup( r, 12 ); return Skipped( type );
 			case "NiColorData": ReadKeyGroup( r, 16 ); return Skipped( type );
 			case "NiBoolData": ReadKeyGroup( r, 1 ); return Skipped( type );
 			case "NiVisData": r.Skip( 5 * (int)r.U32() ); return Skipped( type );
-			case "NiStringPalette": r.String(); r.U32(); return Skipped( type );
+			case "NiStringPalette":
+			{
+				var block = new NifStringPalette { Type = type };
+				block.Palette = Encoding.Latin1.GetString( r.Take( (int)r.U32() ) );
+				r.U32(); // length
+				return block;
+			}
 			case "NiDefaultAVObjectPalette":
 			{
 				r.I32(); // scene
@@ -498,23 +607,31 @@ public sealed class NifFile
 				return Skipped( type );
 
 			case "NiSkinInstance":
-				r.I32(); // data
-				if ( r.Version >= 0x0A010065 ) r.I32(); // partition
-				r.I32(); // skeleton root
-				r.Refs(); // bones
-				return Skipped( type );
+			{
+				var block = new NifSkinInstance { Type = type };
+				block.DataRef = r.I32();
+				if ( r.Version >= 0x0A010065 ) block.PartitionRef = r.I32();
+				block.SkeletonRootRef = r.I32();
+				block.Bones = r.Refs();
+				return block;
+			}
 			case "NiSkinData":
 			{
-				r.Skip( 52 ); // skin transform
+				var block = new NifSkinData { Type = type };
+				block.SkinTransform = ReadSkinTransform( r );
 				int bones = (int)r.U32();
-				bool weights = r.U8() != 0;
+				if ( r.Version >= 0x04020100 ) block.HasWeights = r.U8() != 0;
+				block.Bones = new NifSkinBone[bones];
 				for ( int i = 0; i < bones; i++ )
 				{
-					r.Skip( 52 + 16 );
+					var transform = ReadSkinTransform( r );
+					r.Skip( 16 ); // bounding sphere
 					int vertices = r.U16();
-					if ( weights ) r.Skip( 6 * vertices );
+					var weights = new (ushort, float)[block.HasWeights ? vertices : 0];
+					for ( int v = 0; v < weights.Length; v++ ) weights[v] = (r.U16(), r.F32());
+					block.Bones[i] = new NifSkinBone( transform, weights );
 				}
-				return Skipped( type );
+				return block;
 			}
 			case "NiSkinPartition":
 			{
@@ -560,6 +677,19 @@ public sealed class NifFile
 			case "bhkPrismaticConstraint": r.Skip( 16 + 140 ); return Skipped( type );
 			case "bhkLimitedHingeConstraint": r.Skip( 16 + 124 ); return Skipped( type );
 			case "bhkRagdollConstraint": r.Skip( 16 + 120 ); return Skipped( type );
+			case "bhkHingeConstraint": r.Skip( 16 + 80 ); return Skipped( type );
+			case "bhkBallAndSocketConstraint": r.Skip( 16 + 32 ); return Skipped( type );
+			case "bhkStiffSpringConstraint": r.Skip( 16 + 36 ); return Skipped( type );
+			case "bhkMalleableConstraint":
+			{
+				r.Skip( 16 ); // the constraint's own info
+				uint wrapped = r.U32();
+				r.Skip( 16 ); // the wrapped constraint's info
+				int payload = wrapped switch { 0 => 32, 1 => 80, 2 => 124, 6 => 140, 7 => 120, 8 => 36, _ => -1 };
+				if ( payload < 0 ) return null;
+				r.Skip( payload + 8 ); // + tau, damping
+				return Skipped( type );
+			}
 			case "bhkConvexSweepShape":
 			{
 				var block = new NifShapeContainer { Type = type };
@@ -688,6 +818,47 @@ public sealed class NifFile
 		r.I32(); // interpolator
 	}
 
+	/// <summary>NiSkinData's transform: a 3×3 rotation (row-major), translation and uniform scale.</summary>
+	static NifSkinTransform ReadSkinTransform( Reader r )
+	{
+		var m = new float[9];
+		for ( int i = 0; i < 9; i++ ) m[i] = r.F32();
+		var t = r.Vec3();
+		return new NifSkinTransform( m, t, r.F32() );
+	}
+
+	static NifKeys<float> ReadFloatKeys( Reader r )
+	{
+		int count = (int)r.U32();
+		if ( count == 0 ) return NifKeys<float>.Empty;
+		uint kind = r.U32();
+		var keys = new NifKeys<float> { Kind = kind, Keys = new NifKey<float>[count] };
+		for ( int i = 0; i < count; i++ )
+		{
+			var key = new NifKey<float> { Time = r.F32(), Value = r.F32() };
+			if ( kind == 2 ) { key.Forward = r.F32(); key.Backward = r.F32(); }
+			else if ( kind == 3 ) key.Tbc = r.Vec3();
+			keys.Keys[i] = key;
+		}
+		return keys;
+	}
+
+	static NifKeys<Vector3> ReadVectorKeys( Reader r )
+	{
+		int count = (int)r.U32();
+		if ( count == 0 ) return NifKeys<Vector3>.Empty;
+		uint kind = r.U32();
+		var keys = new NifKeys<Vector3> { Kind = kind, Keys = new NifKey<Vector3>[count] };
+		for ( int i = 0; i < count; i++ )
+		{
+			var key = new NifKey<Vector3> { Time = r.F32(), Value = r.Vec3() };
+			if ( kind == 2 ) { key.Forward = r.Vec3(); key.Backward = r.Vec3(); }
+			else if ( kind == 3 ) key.Tbc = r.Vec3();
+			keys.Keys[i] = key;
+		}
+		return keys;
+	}
+
 	static void ReadKeyGroup( Reader r, int valueSize )
 	{
 		int keys = (int)r.U32();
@@ -696,33 +867,44 @@ public sealed class NifFile
 		r.Skip( keys * (4 + valueSize * (kind == 2 ? 3 : 1) + (kind == 3 ? 12 : 0)) );
 	}
 
-	static void ReadControllerSequence( Reader r )
+	static NifControllerSequence ReadControllerSequence( Reader r, string type )
 	{
-		r.String(); // name
+		var sequence = new NifControllerSequence { Type = type };
+		sequence.Name = r.String();
 		int blocks = (int)r.U32();
 		r.U32(); // array grow by
+		sequence.Blocks = new NifControlledBlock[blocks];
 		for ( int i = 0; i < blocks; i++ )
 		{
-			r.I32(); r.I32(); // interpolator, controller
+			var block = new NifControlledBlock { InterpolatorRef = r.I32(), ControllerRef = r.I32() };
 			if ( r.Version < 0x0A020000 )
 			{
 				if ( r.Version <= 0x0A01006E ) { r.I32(); r.U16(); } // blend interpolator, index
-				r.U8(); // priority
-				for ( int s = 0; s < 5; s++ ) r.String();
+				block.Priority = r.U8();
+				block.NodeName = r.String(); block.PropertyType = r.String(); block.ControllerType = r.String();
+				r.String(); r.String(); // controller id, interpolator id
 			}
 			else
 			{
-				r.U8(); // priority
-				r.I32(); r.Skip( 20 ); // palette, offsets
+				block.Priority = r.U8();
+				block.PaletteRef = r.I32();
+				block.NodeNameOffset = r.I32(); block.PropertyTypeOffset = r.I32(); block.ControllerTypeOffset = r.I32();
+				r.I32(); r.I32(); // controller id, interpolator id offsets
 			}
+			sequence.Blocks[i] = block;
 		}
-		r.F32(); r.I32(); r.U32(); r.F32(); // weight, text keys, cycle type, frequency
+		sequence.Weight = r.F32();
+		sequence.TextKeysRef = r.I32();
+		sequence.CycleType = r.U32();
+		sequence.Frequency = r.F32();
 		if ( r.Version <= 0x0A040001 ) r.F32(); // phase
-		r.F32(); r.F32(); // start, stop
+		sequence.Start = r.F32();
+		sequence.Stop = r.F32();
 		if ( r.Version == 0x0A01006A ) r.U8(); // play backwards
 		r.I32(); // manager
-		r.String(); // accum root name
+		sequence.AccumRootName = r.String();
 		if ( r.Version >= 0x0A010071 ) r.I32(); // string palette
+		return sequence;
 	}
 
 	static void ReadModifier( Reader r )
@@ -912,6 +1094,7 @@ public sealed class NifNode : NifAVObject
 public sealed class NifGeometry : NifAVObject
 {
 	public int DataRef { get; internal set; }
+	public int SkinInstanceRef { get; internal set; } = -1;
 }
 
 public sealed class NifGeometryData : NifBlock
@@ -1033,4 +1216,147 @@ public sealed class NifPrimitiveShape : NifShape
 	public Vector3 Dimensions { get; internal set; }
 	public Vector3 First { get; internal set; }
 	public Vector3 Second { get; internal set; }
+}
+
+/// <summary>NiSkinInstance: the skin data and the bone nodes its bones are bound to, in the data's bone order.</summary>
+public sealed class NifSkinInstance : NifBlock
+{
+	public int DataRef { get; internal set; } = -1;
+	public int PartitionRef { get; internal set; } = -1;
+	public int SkeletonRootRef { get; internal set; } = -1;
+	public int[] Bones { get; internal set; } = [];
+}
+
+/// <summary>A NiSkinData transform: rotation (row-major 3×3), translation, scale.</summary>
+public readonly record struct NifSkinTransform( float[] Rotation, Vector3 Translation, float Scale );
+
+/// <summary>One skinned bone: its transform from the skin's space into the bone's (the inverse bind), and the vertices it moves.</summary>
+public readonly record struct NifSkinBone( NifSkinTransform Transform, (ushort Vertex, float Weight)[] Weights );
+
+/// <summary>NiSkinData: the skin's overall transform and per-bone inverse binds and weights.</summary>
+public sealed class NifSkinData : NifBlock
+{
+	public NifSkinTransform SkinTransform { get; internal set; }
+	public bool HasWeights { get; internal set; } = true;
+	public NifSkinBone[] Bones { get; internal set; } = [];
+}
+
+/// <summary>NiTextKeyExtraData: an animation's named times (start, end, loop markers, sounds).</summary>
+public sealed class NifTextKeys : NifBlock
+{
+	public (float Time, string Text)[] Keys { get; internal set; } = [];
+}
+
+/// <summary>NiStringPalette: the names controlled blocks point into by offset.</summary>
+public sealed class NifStringPalette : NifBlock
+{
+	public string Palette { get; internal set; } = "";
+
+	public string At( int offset )
+	{
+		if ( offset < 0 || offset >= Palette.Length ) return null;
+		int end = Palette.IndexOf( '\0', offset );
+		return end < 0 ? Palette[offset..] : Palette[offset..end];
+	}
+}
+
+/// <summary>One animated target in a NiControllerSequence: the node it drives and the interpolator it reads.</summary>
+public sealed class NifControlledBlock
+{
+	public int InterpolatorRef = -1, ControllerRef = -1, PaletteRef = -1;
+	public byte Priority;
+	public string NodeName, PropertyType, ControllerType;
+	public int NodeNameOffset = -1, PropertyTypeOffset = -1, ControllerTypeOffset = -1;
+}
+
+/// <summary>NiControllerSequence: a named animation (a .kf file's root), its targets, timing and text keys.</summary>
+public sealed class NifControllerSequence : NifBlock
+{
+	public NifControlledBlock[] Blocks { get; internal set; } = [];
+	public float Weight { get; internal set; }
+	public int TextKeysRef { get; internal set; } = -1;
+	/// <summary>0 loop, 1 reverse, 2 clamp.</summary>
+	public uint CycleType { get; internal set; }
+	public float Frequency { get; internal set; }
+	public float Start { get; internal set; }
+	public float Stop { get; internal set; }
+	public string AccumRootName { get; internal set; }
+}
+
+/// <summary>A pre-interpolator NiKeyframeController (its data directly) or one with an interpolator.</summary>
+public sealed class NifKeyframeController : NifBlock
+{
+	public int DataRef { get; internal set; } = -1;
+	public int InterpolatorRef { get; internal set; } = -1;
+}
+
+/// <summary>NiTransformInterpolator: a pose (used where the data has no keys) and its keyframe data.</summary>
+public sealed class NifTransformInterpolator : NifBlock
+{
+	public Vector3 Translation { get; internal set; }
+	public Quaternion Rotation { get; internal set; }
+	public float Scale { get; internal set; }
+	public int DataRef { get; internal set; } = -1;
+}
+
+/// <summary>A key: time, value, and tangents (quadratic) or tension/bias/continuity (TBC).</summary>
+public struct NifKey<T>
+{
+	public float Time;
+	public T Value, Forward, Backward;
+	public Vector3 Tbc;
+}
+
+/// <summary>A key group: 1 linear, 2 quadratic, 3 TBC, 5 constant.</summary>
+public sealed class NifKeys<T>
+{
+	public static readonly NifKeys<T> Empty = new();
+	public uint Kind;
+	public NifKey<T>[] Keys = [];
+}
+
+public readonly record struct NifQuatKey( float Time, Quaternion Value, Vector3 Tbc );
+
+/// <summary>NiTransformData / NiKeyframeData: rotation (quaternion keys, or three Euler angle groups when kind is 4), translation and scale keys.</summary>
+public sealed class NifTransformData : NifBlock
+{
+	public uint RotationKind { get; internal set; }
+	public NifQuatKey[] RotationKeys { get; internal set; } = [];
+	public NifKeys<float>[] EulerKeys { get; internal set; }
+	public NifKeys<Vector3> TranslationKeys { get; internal set; } = NifKeys<Vector3>.Empty;
+	public NifKeys<float> ScaleKeys { get; internal set; } = NifKeys<float>.Empty;
+}
+
+/// <summary>
+/// NiBSpline(Comp)TransformInterpolator: translation, rotation and scale as open uniform cubic B-splines over normalised
+/// time, their control points at handles into NiBSplineData (0xFFFF: that channel is the constant pose). Compressed ones
+/// store control points as shorts, value = short / 32767 × half range + offset, per channel.
+/// </summary>
+public sealed class NifBSplineTransformInterpolator : NifBlock
+{
+	public const uint NoHandle = 0xFFFF;
+	public float Start { get; internal set; }
+	public float Stop { get; internal set; }
+	public int DataRef { get; internal set; } = -1;
+	public int BasisRef { get; internal set; } = -1;
+	public Vector3 Translation { get; internal set; }
+	public Quaternion Rotation { get; internal set; }
+	public float Scale { get; internal set; }
+	public uint TranslationHandle { get; internal set; } = NoHandle;
+	public uint RotationHandle { get; internal set; } = NoHandle;
+	public uint ScaleHandle { get; internal set; } = NoHandle;
+	public bool Compressed { get; internal set; }
+	/// <summary>Translation offset, half range; rotation offset, half range; scale offset, half range.</summary>
+	public float[] Scalars { get; } = new float[6];
+}
+
+public sealed class NifBSplineData : NifBlock
+{
+	public float[] Floats { get; internal set; } = [];
+	public short[] Compact { get; internal set; } = [];
+}
+
+public sealed class NifBSplineBasis : NifBlock
+{
+	public int ControlPoints { get; internal set; }
 }
