@@ -132,4 +132,19 @@ public class AnimationTests( ITestOutputHelper output )
 		output.WriteLine( $"{errors.Count} skinned parts, {errors.Count( e => e.Item2 < 0.5f )} within 0.5 units at the median vertex" );
 		Assert.True( errors.Count( e => e.Item2 < 0.5f ) >= errors.Count * 9 / 10 );
 	}
+
+	[SkippableFact]
+	public void OldNetImmerseFacePartsRead()
+	{
+		OblivionData.Require();
+		foreach ( var path in new[] { "meshes/characters/darkelf/earsdarkelf.nif", "meshes/characters/hair/emperor.nif", "meshes/characters/highelf/earshighelf.nif",
+			"meshes/characters/imperial/earshuman.nif", "meshes/characters/woodelf/earswoodelf.nif", "meshes/creatures/minotaur/hair01.nif" } )
+		{
+			var nif = NifFile.Read( OblivionData.Archives.Read( path ) );
+			var model = NifModel.Build( nif );
+			output.WriteLine( $"{path}: v{nif.Version:X8} complete {nif.Complete} {nif.StoppedAt}; {model.Parts.Count} parts, {model.Parts.Sum( p => p.Positions.Length )} vertices, textures {string.Join( ",", model.Parts.Select( p => p.Texture ) )}" );
+			Assert.True( nif.Complete, $"{path}: {nif.StoppedAt}" );
+			Assert.NotEmpty( model.Parts );
+		}
+	}
 }

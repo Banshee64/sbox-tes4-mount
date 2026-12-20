@@ -65,17 +65,18 @@ public sealed class NifFile
 	{
 		var r = new Reader( bytes.ToArray() );
 		int newline = Array.IndexOf( r.Bytes, (byte)'\n' );
-		if ( newline < 0 || !Encoding.ASCII.GetString( r.Bytes, 0, newline ).StartsWith( "Gamebryo File Format" ) )
+		var headerText = newline < 0 ? "" : Encoding.ASCII.GetString( r.Bytes, 0, newline );
+		if ( !headerText.StartsWith( "Gamebryo File Format" ) && !headerText.StartsWith( "NetImmerse File Format, Version 10.0.1" ) )
 			throw new InvalidDataException( "not a Gamebryo NIF" );
 		r.Position = newline + 1;
 		uint version = r.U32();
-		if ( version is not (0x14000004 or 0x14000005 or 0x0A020000 or 0x0A01006A) )
+		if ( version is not (0x14000004 or 0x14000005 or 0x0A020000 or 0x0A01006A or 0x0A000100 or 0x0A000102) )
 			throw new NotSupportedException( $"NIF version {version:X8}" );
 		r.Version = version;
 		if ( version >= 0x14000003 ) r.U8(); // endian
-		uint userVersion = r.U32();
+		uint userVersion = version >= 0x0A000108 ? r.U32() : 0;
 		int blockCount = (int)r.U32();
-		if ( userVersion >= 10 )
+		if ( userVersion >= 10 || version == 0x0A000102 ) // Bethesda's header (10.0.1.2 has it without a user version)
 		{
 			r.BsVersion = r.U32(); // user version 2: the Bethesda stream version
 			r.ShortString(); r.ShortString(); r.ShortString(); // creator, export info
@@ -98,6 +99,12 @@ public sealed class NifFile
 			NifBlock block;
 			int at = r.Position;
 			try { block = ReadBlock( r, type ); }
+			catch ( Exception e ) when ( version < 0x0A010000 && e is ArgumentOutOfRangeException or OverflowException or IndexOutOfRangeException )
+			{
+				// NetImmerse 10.0.1 files: blocks this reader doesn't know the old layout of (Havok) end the read; what came before stands
+				stopped = $"{type} (misread at 0x{at:X}: {e.Message})";
+				break;
+			}
 			catch ( Exception e ) when ( e is ArgumentOutOfRangeException or OverflowException or IndexOutOfRangeException )
 			{
 				throw new InvalidDataException( $"block {i} ({type}, at 0x{at:X}, previous {(i > 0 ? typeNames[typeIndex[i - 1]] : "none")}) misread: {e.Message}", e );
@@ -141,6 +148,7 @@ public sealed class NifFile
 			{
 				var material = new NifMaterial { Type = type };
 				ReadObjectNet( r, material );
+				if ( r.Version <= 0x0A000102 ) r.U16(); // flags
 				material.Ambient = r.Vec3(); material.Diffuse = r.Vec3(); material.Specular = r.Vec3(); material.Emissive = r.Vec3();
 				material.Glossiness = r.F32(); material.Alpha = r.F32();
 				return material;
@@ -149,6 +157,7 @@ public sealed class NifFile
 			{
 				var texturing = new NifTexturing { Type = type };
 				ReadObjectNet( r, texturing );
+				if ( r.Version <= 0x0A000102 ) r.U16(); // flags
 				r.U32(); // apply mode
 				int count = (int)r.U32();
 				for ( int slot = 0; slot < count; slot++ )
@@ -158,7 +167,7 @@ public sealed class NifFile
 					uint clamp = r.U32(); r.U32(); // clamp, filter
 					uint uvSet = r.U32();
 					if ( r.Version <= 0x0A040001 ) r.Skip( 4 ); // PS2 L, K
-					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 ); // texture transform: translation, scale, rotation, method, centre
+					if ( r.Version >= 0x0A010000 && r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 ); // texture transform: translation, scale, rotation, method, centre
 					if ( slot == 5 ) r.Skip( 4 + 4 + 16 ); // bump: luma scale, offset, matrix
 					if ( slot == 0 ) { texturing.BaseSource = source; texturing.BaseUvSet = (int)uvSet; texturing.BaseClamp = clamp; }
 					if ( slot == 2 ) texturing.DarkSource = source;
@@ -170,7 +179,7 @@ public sealed class NifFile
 					if ( r.U8() == 0 ) continue;
 					r.I32(); r.U32(); r.U32(); r.U32();
 					if ( r.Version <= 0x0A040001 ) r.Skip( 4 );
-					if ( r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 );
+					if ( r.Version >= 0x0A010000 && r.U8() != 0 ) r.Skip( 8 + 8 + 4 + 4 + 8 );
 					r.U32(); // map id
 				}
 				return texturing;
@@ -181,8 +190,9 @@ public sealed class NifFile
 				ReadObjectNet( r, source );
 				if ( r.U8() == 0 ) return null; // embedded pixel data: not supported
 				source.FileName = r.String();
-				r.I32(); // unknown link
-				r.Skip( 12 + 1 + 1 ); // pixel layout, mipmaps, alpha; is static; direct render
+				if ( r.Version >= 0x0A010000 ) r.I32(); // unknown link
+				r.Skip( 12 + 1 ); // pixel layout, mipmaps, alpha; is static
+				if ( r.Version >= 0x0A010067 ) r.U8(); // direct render
 				return source;
 			}
 			case "NiAlphaProperty":
@@ -214,6 +224,7 @@ public sealed class NifFile
 			{
 				var block = new NifStencil { Type = type };
 				ReadObjectNet( r, block );
+				if ( r.Version <= 0x0A000102 ) r.U16(); // flags
 				r.U8(); // enabled
 				r.U32(); r.U32(); r.U32(); r.U32(); r.U32(); r.U32(); // function, ref, mask, fail, z fail, pass
 				block.DrawMode = r.U32(); // 0/1 counter-clockwise faces (the default), 2 clockwise, 3 both
@@ -249,6 +260,13 @@ public sealed class NifFile
 				var block = new NifExtraData { Type = type };
 				block.Name = r.String();
 				block.Binary = r.Take( (int)r.U32() ).ToArray();
+				return block;
+			}
+			case "NiBooleanExtraData":
+			{
+				var block = new NifExtraData { Type = type };
+				block.Name = r.String();
+				block.Integer = r.U8();
 				return block;
 			}
 			case "BSBound":
@@ -680,7 +698,7 @@ public sealed class NifFile
 				var light = new NifAVObject { Type = type };
 				ReadAVObject( r, light );
 				if ( r.Version >= 0x0A01006A ) r.U8(); // switch state
-				r.Refs(); // affected nodes
+				if ( r.Version >= 0x0A010000 ) r.Refs(); // affected nodes
 				r.Skip( 4 + 36 ); // dimmer, colours
 				if ( type == "NiPointLight" ) r.Skip( 12 );
 				return light;
@@ -994,7 +1012,7 @@ public sealed class NifFile
 		if ( r.Version >= 0x0A010072 ) r.I32(); // group id
 		int count = r.U16();
 		data.VertexCount = count;
-		r.U8(); r.U8(); // keep, compress flags
+		if ( r.Version >= 0x0A010000 ) { r.U8(); r.U8(); } // keep, compress flags
 		data.Vertices = r.U8() != 0 ? r.Vec3s( count ) : [];
 		ushort flags = r.U16();
 		bool normals = r.U8() != 0;
@@ -1032,7 +1050,7 @@ public sealed class NifFile
 			var lengths = new int[r.U16()];
 			for ( int i = 0; i < lengths.Length; i++ )
 				lengths[i] = r.U16();
-			if ( r.U8() != 0 )
+			if ( r.Version < 0x0A000103 || r.U8() != 0 ) // "has points" from 10.0.1.3
 			{
 				foreach ( int length in lengths )
 				{
@@ -1052,7 +1070,7 @@ public sealed class NifFile
 		else
 		{
 			r.U32(); // index count
-			if ( r.U8() != 0 )
+			if ( r.Version < 0x0A000103 || r.U8() != 0 ) // "has triangles" from 10.0.1.3
 				for ( int i = 0; i < triangles * 3; i++ )
 					indices.Add( r.U16() );
 			int matches = r.U16();
