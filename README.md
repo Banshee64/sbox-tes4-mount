@@ -1,7 +1,15 @@
-# sAND OBL: an s&box mount for The Elder Scrolls IV: Oblivion
+# sbox-tes4-mount: an s&box mount for The Elder Scrolls IV: Oblivion (2008)
 
 Mounts **Oblivion (classic, Steam app 22330)** in s&box, reading `Oblivion.esm` and the vanilla BSAs straight from the install.
 Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope.
+
+| What we want | What works now |
+|---|---|
+| Models/Textures|Pretty much perfect|
+| Tamriel worldspace|WIP, but very polished|
+| NPCs|WIP, Creatures working mostly|
+| Other worldspaces and cells|Not implemented|
+| Weapons|Early WIP|
 
 ## Status
 
