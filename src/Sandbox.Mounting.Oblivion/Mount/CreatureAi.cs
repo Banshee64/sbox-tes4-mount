@@ -152,6 +152,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 
 		// the kill feed and anything else naming it: the game's name for it (FULL), as other NPCs show theirs
 		if ( !string.IsNullOrWhiteSpace( Stats.Name ) ) DisplayName = Stats.Name;
+		SetUpEquipment();
 		ApplySpeeds();
 	}
 

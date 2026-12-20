@@ -34,6 +34,9 @@ static class OblivionActors
 	public static string NpcTag( uint formId ) => NpcTagPrefix + formId.ToString( "x8" );
 	/// <summary>Characters' actor values for the AI (NPC_ records, auto-calculated ones computed), by form ID.</summary>
 	public static readonly ConcurrentDictionary<uint, ActorStats> Characters = new();
+	/// <summary>Characters' default outfits (Equipment.Outfit of their inventory, leveled lists resolved), by form ID.</summary>
+	public static readonly ConcurrentDictionary<uint, (List<uint> Worn, WeaponRecord Weapon)> Outfits = new();
+	public static ItemData Items = new();
 	public static string LeveledTag( uint formId ) => LeveledTagPrefix + formId.ToString( "x8" );
 
 	public static float Setting( string name, float fallback ) => Settings.TryGetValue( name, out var v ) ? v : fallback;

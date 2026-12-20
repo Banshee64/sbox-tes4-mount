@@ -125,8 +125,10 @@ partial class OblivionCreatureNpc
 	}
 
 	float Scale => Renderer.IsValid() && Renderer.LocalScale.x > 0 ? Renderer.LocalScale.x : 1;
-	public float ReachGame => Stats is null ? 32 : Formulas.Reach( Stats, Scale );
-	public float AttackDamage => Stats is null ? 0 : Formulas.AttackDamage( Stats, 1, OblivionTargets.PlayerLevel );
+	public float ReachGame => Stats is null ? 32 : Weapon is not null ? WeaponRules.Reach( Weapon, Scale ) : Formulas.Reach( Stats, Scale );
+	/// <summary>A blow's health damage before the target's armour: its weapon's (CalcWeaponDamage) or its unarmed one.</summary>
+	public float AttackDamage => Stats is null ? 0 : Weapon is not null && Stats.Npc is { } npc ? WeaponRules.MeleeDamage( Weapon, npc )
+		: Formulas.AttackDamage( Stats, 1, OblivionTargets.PlayerLevel );
 	float Radius => GetComponent<NavMeshAgent>()?.Radius ?? 16;
 	bool Exterior => StreamerWatcher.IsOblivionWorld( Scene ) || !IsInterior();
 
@@ -345,7 +347,7 @@ partial class OblivionCreatureNpc
 		if ( sequences is null ) return null;
 		foreach ( var name in names )
 		{
-			if ( sequences.ContainsKey( "handtohand" + name ) ) return "handtohand" + name;
+			if ( sequences.ContainsKey( WeaponSet + name ) ) return WeaponSet + name;
 			if ( sequences.ContainsKey( name ) ) return name;
 		}
 		return null;
@@ -358,10 +360,12 @@ partial class OblivionCreatureNpc
 		Renderer.Sequence.Blending = true;
 		Renderer.Sequence.Name = name;
 		Renderer.Sequence.Looping = false;
-		Renderer.Sequence.PlaybackRate = 1;
+		// attacks play at the weapon's speed (Animation: attack groups × m_fAttackSpeed)
+		float rate = name.Contains( "attack" ) ? AttackSpeed : 1;
+		Renderer.Sequence.PlaybackRate = rate;
 		Renderer.Sequence.Time = 0;
 		_action = name;
-		_actionUntil = Time.Now + Math.Max( sequence.Duration, 0.2f );
+		_actionUntil = Time.Now + Math.Max( sequence.Duration / rate, 0.2f );
 		_sequence = name;
 		_sinceSequenceChange = 0;
 		return sequence;
@@ -383,6 +387,9 @@ partial class OblivionCreatureNpc
 		var damageable = target.Root.GetComponentInChildren<Component.IDamageable>();
 		if ( damageable is null ) return;
 		float damage = AttackDamage;
+		// the target's armour takes its share (Actor's melee hit: min(AR, 100) ÷ 100 of the damage, capped)
+		if ( target.Root.GetComponentInChildren<OblivionCreatureNpc>() is { ArmorRating: > 0 } armored )
+			damage = WeaponRules.DamageAfterArmor( damage, armored.ArmorRating );
 		PlayHitSounds( target, damage );
 		damageable.OnDamage( new DamageInfo( damage, GameObject, null )
 		{
@@ -520,8 +527,9 @@ sealed class OblivionMeleeTask : BaseTask
 		}
 		_swingAt = target;
 		_hitDone = false;
-		_hitAt = Time.Now + (sequence.Hit ?? sequence.Duration * 0.5f);
-		_waitUntil = Time.Now + sequence.Duration; // straight into the next decision when it ends, as the controller does
+		float rate = npc.AttackSpeed;
+		_hitAt = Time.Now + (sequence.Hit ?? sequence.Duration * 0.5f) / rate;
+		_waitUntil = Time.Now + sequence.Duration / rate; // straight into the next decision when it ends, as the controller does
 	}
 }
 

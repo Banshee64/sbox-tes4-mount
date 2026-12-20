@@ -62,8 +62,19 @@ static class ModelResources
 		var leveled = LeveledCreature.Read( mount.Master );
 		foreach ( var list in leveled.Values ) OblivionActors.Leveled[list.FormId] = list;
 		var characters = Characters.Read( mount.Master );
+		var items = OblivionActors.Items = Equipment.Read( mount.Master );
 		foreach ( var stats in NpcStatsReader.Read( mount.Master, OblivionTargets.PlayerLevel ).Values )
+		{
 			OblivionActors.Characters[stats.FormId] = ActorStats.From( stats );
+			// its default outfit, leveled lists expanded at min(player, NPC level) as the game does; the game rolls them per
+			// reference, here once per NPC (seeded by its form ID) since each NPC's model is built once
+			try
+			{
+				var resolved = Equipment.Resolve( items, stats.Items, Equipment.LeveledItemLevel( stats, OblivionTargets.PlayerLevel ), new Random( (int)stats.FormId ) );
+				OblivionActors.Outfits[stats.FormId] = Equipment.Outfit( items, resolved, stats );
+			}
+			catch ( Exception e ) { Sandbox.Internal.GlobalGameNamespace.Log.Info( $"Oblivion: outfit for {stats.EditorId}: {e.Message}" ); }
+		}
 		foreach ( var npc in characters.Npcs.Values )
 			if ( !string.IsNullOrEmpty( npc.EditorId ) && characters.Races.ContainsKey( npc.Race ) && mount.Archives.TryGet( npc.Skeleton, out _ ) )
 				actors.Add( ("npcs", npc.EditorId, npc.Name, animated => new NpcModelLoader( npc, characters, animated ), null, npc.FormId) );
@@ -273,6 +284,12 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		"handtohandattackleftpower", "handtohandattackrightpower", "handtohandblockidle", "handtohandblockhit",
 	];
 
+	/// <summary>The melee sets a character fights with: fists, one-handed and two-handed weapons (moving, attacks, blocks,
+	/// equipping, recoil), not the torch-holding variants.</summary>
+	static bool IsMeleeSet( string name ) =>
+		(name.StartsWith( "handtohand", StringComparison.Ordinal ) || name.StartsWith( "onehand", StringComparison.Ordinal ) || name.StartsWith( "twohand", StringComparison.Ordinal ))
+		&& !name.Contains( "torch", StringComparison.Ordinal );
+
 	/// <summary>
 	/// The turn FaceGen gives geometry it has morphed (BSFaceGenManager, BipedAnim's helmet morph: MakeYRotation(−π/2) on the
 	/// shape): its meshes are in FaceGen's frame, x across the face and z up, which the turn puts into Bip01 Head's axes.
@@ -445,9 +462,11 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		if ( (race.Tails[sex] ?? race.Tails[1 - sex]) is { } tail )
 			slots[Characters.Tail] = new ActorModels.PartSource( tail, SkinTexture );
 
-		// worn equipment (BipedAnim::SetBipedPart): the first item for a slot wins and empties every slot it fills
+		// worn equipment (BipedAnim::SetBipedPart): its default outfit as the game equips it (leveled lists resolved), else
+		// its inventory in order; the first item for a slot wins and empties every slot it fills
 		int worn = 0;
-		foreach ( var (item, _) in npc.Items )
+		var wornItems = OblivionActors.Outfits.TryGetValue( npc.FormId, out var outfit ) ? outfit.Worn : npc.Items.Select( i => i.Item ).ToList();
+		foreach ( var item in wornItems )
 		{
 			if ( !data.Wearables.TryGetValue( item, out var wearable ) || (wearable.Slots & worn) != 0 || wearable.Slots == 0 ) continue;
 			var model = wearable.ModelFor( npc.Female );
@@ -503,7 +522,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		}
 
 		var animations = Animated ? ModelResources.Animations( mount, Characters.AnimationFolder, npc.SpecialAnimations )
-			.Where( a => Animations.Contains( a.Name ) ).ToList() : [];
+			.Where( a => Animations.Contains( a.Name ) || IsMeleeSet( a.Name ) ).ToList() : [];
 		return ActorModels.Prepare( mount, npc.EditorId, npc.Skeleton, parts, animations );
 	}
 }
