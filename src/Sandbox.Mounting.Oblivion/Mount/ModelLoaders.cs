@@ -231,8 +231,45 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 		"handtohandidle", "onehandidle", "twohandidle", "bowidle", "staffidle", "torchidle", "sneakidle", "sneakforward", "swimidle", "swimforward",
 	];
 
-	/// <summary>Face parts sit in head space turned −90° about Y (BSFaceGenNiNodeBiped under Bip01 Head).</summary>
+	/// <summary>
+	/// The turn FaceGen gives geometry it has morphed (BSFaceGenManager, BipedAnim's helmet morph: MakeYRotation(−π/2) on the
+	/// shape): its meshes are in FaceGen's frame, x across the face and z up, which the turn puts into Bip01 Head's axes.
+	/// </summary>
 	static readonly float[] FaceRotation = [0, 0, 1, 0, 1, 0, -1, 0, 0];
+
+	/// <summary>
+	/// Whether a head part, hair or helmet needs FaceGen's turn. The game always draws such parts from FaceGen's output, in
+	/// FaceGen's frame, and turns it. Without FaceGen the NIF's own vertices are drawn, and NIFs disagree: eyes, human ears,
+	/// hair and helmets are stored in FaceGen's frame (as their .tri base mesh is), while mouths, teeth, tongues and
+	/// Khajiit ears are stored already turned into the bone's axes. So: turn a part with a FaceGen model (.egm) whose NIF
+	/// lies where its .tri's base mesh does, or that has no .tri (helmets).
+	/// </summary>
+	static float[] FaceGenTurn( OblivionMount mount, string path )
+	{
+		if ( path is null || !mount.Archives.TryGet( System.IO.Path.ChangeExtension( path, ".egm" ), out _ ) ) return null;
+		try
+		{
+			var nif = global::Oblivion.Formats.Nif.NifFile.Read( mount.Archives.Read( path ) );
+			var model = global::Oblivion.Formats.Nif.NifModel.Build( nif );
+			var points = model.Parts.Where( p => p.Bones is not { Length: > 0 } ).SelectMany( p => p.Positions ).ToList();
+			if ( points.Count == 0 ) return null; // skinned: it follows its bones
+			var tri = System.IO.Path.ChangeExtension( path, ".tri" );
+			if ( !mount.Archives.TryGet( tri, out _ ) ) return FaceRotation;
+			var bytes = mount.Archives.Read( tri );
+			int count = bytes.Length >= 64 && System.Text.Encoding.ASCII.GetString( bytes, 0, 5 ) == "FRTRI" ? BitConverter.ToInt32( bytes, 8 ) : 0;
+			if ( count <= 0 || 64 + count * 12 > bytes.Length ) return FaceRotation;
+			var triMin = new System.Numerics.Vector3( float.MaxValue ); var triMax = new System.Numerics.Vector3( float.MinValue );
+			for ( int i = 0; i < count; i++ )
+			{
+				var v = new System.Numerics.Vector3( BitConverter.ToSingle( bytes, 64 + i * 12 ), BitConverter.ToSingle( bytes, 68 + i * 12 ), BitConverter.ToSingle( bytes, 72 + i * 12 ) );
+				triMin = System.Numerics.Vector3.Min( triMin, v ); triMax = System.Numerics.Vector3.Max( triMax, v );
+			}
+			var min = points.Aggregate( System.Numerics.Vector3.Min ); var max = points.Aggregate( System.Numerics.Vector3.Max );
+			float off = (min - triMin).Length() + (max - triMax).Length();
+			return off < 0.1f * Math.Max( (triMax - triMin).Length(), 1 ) ? FaceRotation : null;
+		}
+		catch { return FaceRotation; }
+	}
 
 	protected override PreparedActor Prepare( OblivionMount mount )
 	{
@@ -276,7 +313,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 				slots[slot] = null;
 				if ( first < 0 ) first = slot;
 			}
-			slots[first] = new ActorModels.PartSource( model, SkinTexture, null, null );
+			slots[first] = new ActorModels.PartSource( model, SkinTexture, null, FaceGenTurn( mount, model ) );
 			worn |= wearable.Slots;
 		}
 		var parts = slots.Where( s => s is not null ).Select( s => s.Value ).ToList();
@@ -295,7 +332,7 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 				var texture = index >= 7 ? eyes : race.HeadTextures[index] ?? (index is 1 or 2 ? race.HeadTextures[3 - index] : null);
 				if ( model is null || texture is null ) continue; // no ICON: not drawn
 				var chosen = texture;
-				parts.Add( new ActorModels.PartSource( model, shape => mount.Archives.TryGet( chosen, out _ ) ? chosen : null, "Bip01 Head", FaceRotation ) );
+				parts.Add( new ActorModels.PartSource( model, shape => mount.Archives.TryGet( chosen, out _ ) ? chosen : null, "Bip01 Head", FaceGenTurn( mount, model ) ) );
 			}
 		}
 		if ( !hairCovered )
@@ -304,7 +341,8 @@ sealed class NpcModelLoader( NpcRecord npc, CharacterData data, bool animated ) 
 			if ( data.Hairs.TryGetValue( hairId, out var hair ) && hair.Model is not null )
 			{
 				var texture = hair.Texture;
-				parts.Add( new ActorModels.PartSource( hair.Model, shape => texture is not null && mount.Archives.TryGet( texture, out _ ) ? texture : null, "Bip01 Head", FaceRotation ) );
+				parts.Add( new ActorModels.PartSource( hair.Model, shape => texture is not null && mount.Archives.TryGet( texture, out _ ) ? texture : null, "Bip01 Head",
+					FaceGenTurn( mount, hair.Model ), npc.HairTint ) );
 			}
 		}
 

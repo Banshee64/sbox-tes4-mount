@@ -15,7 +15,11 @@ public sealed record RaceRecord( uint FormId, string EditorId, string[] HeadMode
 	string[] Tails, string[][] BodyTextures, uint[] Hairs, uint[] Eyes, float[] Heights, float[] Weights );
 
 public sealed record NpcRecord( uint FormId, string EditorId, string Name, string Skeleton, bool Female, uint Race, uint Hair, uint Eyes,
-	(uint Item, int Count)[] Items, string[] SpecialAnimations );
+	(uint Item, int Count)[] Items, string[] SpecialAnimations, uint HairColor = 0x808080 )
+{
+	/// <summary>HCLR, the hair shader's tint, as 0..1 display values (red, green, blue in the low bytes).</summary>
+	public System.Numerics.Vector3 HairTint => new( (HairColor & 0xFF) / 255f, ((HairColor >> 8) & 0xFF) / 255f, ((HairColor >> 16) & 0xFF) / 255f );
+}
 
 /// <summary>An ARMO or CLOT record: the biped slots it fills (BMDT, 1 &lt;&lt; slot) and its worn models per sex.</summary>
 public sealed record WearableRecord( uint FormId, string EditorId, ushort Slots, string MaleModel, string FemaleModel )
@@ -48,7 +52,7 @@ public static class Characters
 	static uint F( string s ) => FourCC.Of( s );
 	static readonly uint RACE = F( "RACE" ), NPC_ = F( "NPC_" ), HAIR = F( "HAIR" ), EYES = F( "EYES" ), ARMO = F( "ARMO" ), CLOT = F( "CLOT" ),
 		NAM0 = F( "NAM0" ), NAM1 = F( "NAM1" ), MNAM = F( "MNAM" ), FNAM = F( "FNAM" ), INDX = F( "INDX" ), MODL = F( "MODL" ), ICON = F( "ICON" ),
-		HNAM = F( "HNAM" ), ENAM = F( "ENAM" ), DATA = F( "DATA" ), FULL = F( "FULL" ), ACBS = F( "ACBS" ), RNAM = F( "RNAM" ),
+		HCLR = F( "HCLR" ), HNAM = F( "HNAM" ), ENAM = F( "ENAM" ), DATA = F( "DATA" ), FULL = F( "FULL" ), ACBS = F( "ACBS" ), RNAM = F( "RNAM" ),
 		CNTO = F( "CNTO" ), KFFZ = F( "KFFZ" ), BMDT = F( "BMDT" ), MOD3 = F( "MOD3" );
 
 	static string Mesh( string path ) => string.IsNullOrWhiteSpace( path ) ? null : ("meshes\\" + path.Replace( '/', '\\' ).TrimStart( '\\' )).ToLowerInvariant();
@@ -77,7 +81,8 @@ public static class Characters
 			data.Npcs[record.FormId] = new NpcRecord( record.FormId, record.EditorId, record.Find( FULL )?.AsString(),
 				Mesh( record.Find( MODL )?.AsString() ) ?? DefaultSkeleton, female,
 				record.Find( RNAM )?.AsUInt32() ?? 0, record.Find( HNAM )?.AsUInt32() ?? 0, record.Find( ENAM )?.AsUInt32() ?? 0,
-				items, Creatures.List( record.Find( KFFZ ) ).Select( p => AnimationFolder + "specialanims\\" + p ).ToArray() );
+				items, Creatures.List( record.Find( KFFZ ) ).Select( p => AnimationFolder + "specialanims\\" + p ).ToArray(),
+				record.Find( HCLR ) is { Data.Length: >= 3 } hclr ? hclr.AsUInt32() & 0xFFFFFF : 0x808080 );
 		}
 		return data;
 	}

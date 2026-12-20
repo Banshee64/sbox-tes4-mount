@@ -57,7 +57,8 @@ static class ActorModels
 	/// A part to attach: its NIF; optionally a texture rule (the texture for a shape, or null to keep its own: race skin,
 	/// hair and eye textures); and optionally the bone a rigid part goes under, with a rotation (face parts: Bip01 Head, Y −90°).
 	/// </summary>
-	public readonly record struct PartSource( string Path, Func<NifMeshPart, string> Texture = null, string AttachBone = null, float[] AttachRotation = null );
+	public readonly record struct PartSource( string Path, Func<NifMeshPart, string> Texture = null, string AttachBone = null, float[] AttachRotation = null,
+		System.Numerics.Vector3? HairTint = null );
 
 	/// <summary>Baked animations by skeleton and file: characters share theirs.</summary>
 	static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<PreparedActor.Animation>> _animations = new();
@@ -129,6 +130,12 @@ static class ActorModels
 				}
 				if ( source.Texture?.Invoke( part ) is { } texture ) part.Texture = texture;
 				var prepared = CellObjects.PreparePart( mount, part );
+				if ( source.HairTint is { } tint )
+				{
+					prepared.HairTint = tint;
+					var layer = part.Texture is { } t ? t[..^System.IO.Path.GetExtension( t ).Length] + "_hl.dds" : null;
+					prepared.HairLayer = layer is not null && mount.Archives.TryGet( layer, out _ ) ? layer : null;
+				}
 				var vertices = new SkinnedVertex[prepared.Vertices.Length];
 				var indices = new byte[4];
 				var weights = new byte[4];
