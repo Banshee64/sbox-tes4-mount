@@ -31,6 +31,21 @@ public sealed record TreeRecord(
 	/// <summary>The .spt path in the archives: MODL is relative to trees\ (e.g. "\Dbush16.spt").</summary>
 	public string SpeedTreePath => "trees\\" + Model.TrimStart( '\\', '/' ).Replace( '/', '\\' ).ToLowerInvariant();
 
+	/// <summary>
+	/// The tree's collision model, Meshes\\Trees + MODL without its extension + .nif (BSTreeModel::InitFromBase); without one
+	/// the game gives a tree whose trunk is over 64 units tall a generated trunk shape.
+	/// </summary>
+	public string CollisionModel
+	{
+		get
+		{
+			var model = Model.Replace( '/', '\\' );
+			if ( !model.StartsWith( '\\' ) ) model = "\\" + model;
+			int dot = model.LastIndexOf( '.' );
+			return ("meshes\\trees" + (dot < 0 ? model : model[..dot]) + ".nif").ToLowerInvariant();
+		}
+	}
+
 	/// <summary>The distant billboard: Textures\Trees\Billboards + MODL with .dds (TESObjectTREE::GetBillboardTextureFilename).</summary>
 	public string BillboardTexture
 	{

@@ -36,7 +36,7 @@ public class TreeRecordTests( ITestOutputHelper output )
 	public void VanillaTreesGrowWithTheirTextures()
 	{
 		OblivionData.Require();
-		int grown = 0, leafy = 0;
+		int grown = 0, leafy = 0, withNif = 0, capsules = 0;
 		foreach ( var tree in Trees.Read( OblivionData.Master ).Values.Where( t => OblivionData.Archives.TryGet( t.SpeedTreePath, out _ ) ) )
 		{
 			var file = SpeedTreeFile.Load( OblivionData.Archives.Read( tree.SpeedTreePath ) );
@@ -51,8 +51,15 @@ public class TreeRecordTests( ITestOutputHelper output )
 				leafy++;
 			}
 			grown++;
+			if ( OblivionData.Archives.TryGet( tree.CollisionModel, out _ ) )
+			{
+				var collision = Oblivion.Formats.Nif.NifModel.Build( Oblivion.Formats.Nif.NifFile.Read( OblivionData.Archives.Read( tree.CollisionModel ) ) ).Collision;
+				Assert.False( collision.IsEmpty, tree.CollisionModel );
+				withNif++;
+			}
+			else if ( g.TrunkLength > 64 ) { capsules++; Assert.InRange( g.TrunkWidth, 1, 400 ); }
 		}
-		output.WriteLine( $"{grown} trees grown, {leafy} with leaves" );
+		output.WriteLine( $"{grown} trees grown, {leafy} with leaves, {withNif} with a collision model, {capsules} with a trunk capsule" );
 		Assert.True( grown >= 100 );
 	}
 }

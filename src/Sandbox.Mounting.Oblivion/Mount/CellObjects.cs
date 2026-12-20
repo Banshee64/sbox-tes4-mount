@@ -282,6 +282,17 @@ static class CellObjects
 					Texture = leafTexture,
 				} );
 			}
+			// Collision (BSTreeModel::InitFromBase): the tree's collision model when it has one, else for a trunk over 64 units
+			// bhkUtilFunctions::CreateTree( trunk height, trunk width / 2 ): taken as an upright capsule up the trunk
+			if ( mount.Archives.TryGet( tree.CollisionModel, out _ ) )
+				prepared.Collision = NifModel.Build( NifFile.Read( mount.Archives.Read( tree.CollisionModel ) ) ).Collision;
+			else if ( geometry.TrunkLength > 64 && geometry.TrunkWidth > 0 )
+			{
+				float radius = geometry.TrunkWidth * 0.5f;
+				var collision = new NifCollision();
+				collision.Capsules.Add( (new NVector3( 0, 0, radius ), new NVector3( 0, 0, MathF.Max( geometry.TrunkLength - radius, radius ) ), radius) );
+				prepared.Collision = collision;
+			}
 			return prepared;
 		}
 		catch ( Exception e )
