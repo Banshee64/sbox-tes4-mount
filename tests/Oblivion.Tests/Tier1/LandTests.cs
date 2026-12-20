@@ -89,6 +89,41 @@ public class LandTests
 		Assert.Equal( 8f, land.SampleHeight( 64, 0 ) - land.SampleHeight( 0, 0 ) ); // bilinear between vertices
 	}
 
+	/// <summary>TESObjectLAND::LoadVerticesIntoArrays: DATA's flags gate each kind of data; a repeated layer slot is replaced.</summary>
+	[Fact]
+	public void DataFlagsGateTheLandsDataAndLayersReplace()
+	{
+		LandData Decode( uint flags, params byte[][] subrecords )
+		{
+			var record = Record( "LAND", 0x50, 0, [Subrecord( "DATA", Int32s( (int)flags ) ), .. subrecords] );
+			using var plugin = Oblivion.Formats.Plugin.PluginFile.Open( new Oblivion.Formats.IO.MemoryByteSource( Header().Concat( Group( FourCC.LAND, GroupType.Top, record ) ).ToArray() ), "t.esp" );
+			return LandData.Decode( plugin.ReadRecord( plugin.Children( plugin.TopLevel().Single() ).Single().Offset ) );
+		}
+		var vhgt = Subrecord( "VHGT", LandData.EncodeHeights( Slope() ) );
+		var vclr = Subrecord( "VCLR", new byte[LandData.VertexCount * 3] );
+		var btxt = Subrecord( "BTXT", [0x10, 0, 0, 0, 2, 0, 0xFF, 0xFF] );
+
+		var colorsOnly = Decode( 2, vhgt, vclr, btxt );
+		Assert.Null( colorsOnly.Heights );
+		Assert.NotNull( colorsOnly.Colors );
+		Assert.Equal( 0u, colorsOnly.BaseTextures[2] );
+		var heightsOnly = Decode( 1, vhgt, vclr, btxt );
+		Assert.Equal( Slope(), heightsOnly.Heights );
+		Assert.Null( heightsOnly.Colors );
+
+		static byte[] Vtxt( ushort vertex, float opacity ) => [.. BitConverter.GetBytes( vertex ), 0, 0, .. BitConverter.GetBytes( opacity )];
+		var layered = Decode( 4,
+			Subrecord( "ATXT", [0x20, 0, 0, 0, 1, 0, 3, 0] ), Subrecord( "VTXT", [.. Vtxt( 0, 0.5f ), .. Vtxt( 1, 0.25f )] ),
+			Subrecord( "ATXT", [0x30, 0, 0, 0, 1, 0, 3, 0] ), Subrecord( "VTXT", [.. Vtxt( 0, 0.75f ), .. Vtxt( 2, -1f )] ) );
+		var only = Assert.Single( layered.Layers );
+		Assert.Equal( 0x30u, only.TextureFormId );
+		Assert.Equal( [0.75f, 0.25f, 0f], only.Opacity[..3] );
+
+		// a short VHGT is read zero-padded, not thrown on
+		var heights = LandData.DecodeHeights( LandData.EncodeHeights( Slope() )[..100] );
+		Assert.Equal( LandData.VertexCount, heights.Length );
+	}
+
 	[Fact]
 	public void TerrainTrianglesFaceUpAndTileTheQuadrant()
 	{

@@ -64,18 +64,21 @@ public sealed class LandData
 		var result = new LandData();
 		LandLayer currentLayer = null;
 
+		// TESObjectLAND::LoadVerticesIntoArrays reads each kind of data only when DATA's flags say the land has it: heights
+		// and normals (0x1), colours (0x2), textures (0x4)
+		foreach ( var sub in land.Subrecords )
+			if ( sub.Type == FourCC.DATA && sub.Span.Length >= 4 )
+				result.Flags = BinaryPrimitives.ReadUInt32LittleEndian( sub.Span );
+		bool heights = (result.Flags & FlagHasHeights) != 0, colors = (result.Flags & FlagHasColors) != 0, textures = (result.Flags & FlagHasTextures) != 0;
+
 		foreach ( var sub in land.Subrecords )
 		{
 			var span = sub.Span;
-			if ( sub.Type == FourCC.DATA && span.Length >= 4 )
-			{
-				result.Flags = BinaryPrimitives.ReadUInt32LittleEndian( span );
-			}
-			else if ( sub.Type == FourCC.VHGT )
+			if ( sub.Type == FourCC.VHGT && heights )
 			{
 				result.Heights = DecodeHeights( span, land.FormId );
 			}
-			else if ( sub.Type == FourCC.VNML && span.Length >= VertexCount * 3 )
+			else if ( sub.Type == FourCC.VNML && heights && span.Length >= VertexCount * 3 )
 			{
 				var normals = new Vector3[VertexCount];
 				for ( int i = 0; i < VertexCount; i++ )
@@ -85,16 +88,19 @@ public sealed class LandData
 				}
 				result.Normals = normals;
 			}
-			else if ( sub.Type == FourCC.VCLR && span.Length >= VertexCount * 3 )
+			else if ( sub.Type == FourCC.VCLR && colors && span.Length >= VertexCount * 3 )
 			{
 				result.Colors = span[..(VertexCount * 3)].ToArray();
+			}
+			else if ( !textures )
+			{
+				continue;
 			}
 			else if ( sub.Type == FourCC.BTXT && span.Length >= 8 )
 			{
 				var quadrant = span[4];
 				if ( quadrant < 4 )
 					result.BaseTextures[quadrant] = BinaryPrimitives.ReadUInt32LittleEndian( span );
-				currentLayer = null;
 			}
 			else if ( sub.Type == FourCC.ATXT && span.Length >= 8 )
 			{
@@ -102,8 +108,13 @@ public sealed class LandData
 				var layer = Math.Min( (int)BinaryPrimitives.ReadInt16LittleEndian( span[6..] ), 7 );
 				if ( quadrant < 4 && layer >= 0 )
 				{
-					currentLayer = new LandLayer( quadrant, layer, BinaryPrimitives.ReadUInt32LittleEndian( span ), new float[QuadrantVertexCount] );
-					result.Layers.Add( currentLayer );
+					// the game keeps one texture per (quadrant, layer) slot and one opacity per vertex in it: a repeat
+					// replaces the texture and its VTXT writes over the same opacities
+					var texture = BinaryPrimitives.ReadUInt32LittleEndian( span );
+					int existing = result.Layers.FindIndex( l => l.Quadrant == quadrant && l.Layer == layer );
+					currentLayer = new LandLayer( quadrant, layer, texture, existing >= 0 ? result.Layers[existing].Opacity : new float[QuadrantVertexCount] );
+					if ( existing >= 0 ) result.Layers[existing] = currentLayer;
+					else result.Layers.Add( currentLayer );
 				}
 				else
 				{
@@ -112,14 +123,14 @@ public sealed class LandData
 			}
 			else if ( sub.Type == FourCC.VTXT )
 			{
-				if ( currentLayer is null || (span.Length & 7) != 0 )
-					continue;
-				for ( int i = 0; i + 8 <= span.Length; i += 8 )
-				{
-					var vertex = BinaryPrimitives.ReadUInt16LittleEndian( span[i..] );
-					if ( vertex < QuadrantVertexCount )
-						currentLayer.Opacity[vertex] = BinaryPrimitives.ReadSingleLittleEndian( span[(i + 4)..] );
-				}
+				if ( currentLayer is not null && (span.Length & 7) == 0 )
+					for ( int i = 0; i + 8 <= span.Length; i += 8 )
+					{
+						var vertex = BinaryPrimitives.ReadUInt16LittleEndian( span[i..] );
+						// TESObjectLAND::SetTexturePercent: nothing above 0 is 0
+						if ( vertex < QuadrantVertexCount )
+							currentLayer.Opacity[vertex] = Math.Max( BinaryPrimitives.ReadSingleLittleEndian( span[(i + 4)..] ), 0 );
+					}
 				currentLayer = null;
 			}
 		}
@@ -130,12 +141,17 @@ public sealed class LandData
 
 	/// <summary>
 	/// VHGT: a float origin, then 33×33 signed deltas. Each vertex adds to the previous one in its row; the first vertex
-	/// of a row adds to the first vertex of the row below. Values are in units of 8.
+	/// of a row adds to the first vertex of the row below. Values are in units of 8. A short one is read as if zero-padded
+	/// (the game reads it into a fixed-size struct).
 	/// </summary>
 	public static float[] DecodeHeights( ReadOnlySpan<byte> vhgt, uint formId = 0 )
 	{
 		if ( vhgt.Length < 4 + VertexCount )
-			throw new InvalidDataException( $"LAND {formId:X8}: VHGT is {vhgt.Length} bytes, expected at least {4 + VertexCount}" );
+		{
+			var padded = new byte[4 + VertexCount];
+			vhgt.CopyTo( padded );
+			vhgt = padded;
+		}
 
 		var origin = BinaryPrimitives.ReadSingleLittleEndian( vhgt );
 		var deltas = vhgt.Slice( 4, VertexCount );
