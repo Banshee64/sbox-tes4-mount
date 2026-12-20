@@ -78,7 +78,7 @@ static class OblivionActors
 	public static float TimeTillNextWander( int energy, float fatiguePercent = 1 )
 	{
 		float level = energy * Setting( "fAIEngergyLevelMult", 1 ) + Setting( "fAIEnergyLevelBase", 0 );
-		level *= Setting( "fFatigueBase", 1.25f ) - (1 - fatiguePercent) * Setting( "fFatigueMult", 0.5f );
+		level *= GamePlay.FatigueMult( Settings, fatiguePercent );
 		return Math.Max( (Setting( "fAIMaxWanderTime", 100 ) - level) * 0.5f, 0 );
 	}
 }

@@ -187,7 +187,7 @@ abstract class PreparedModelLoader : ResourceLoader<OblivionMount>
 	{
 		var mount = Host;
 		if ( mount is null ) return null;
-		var prepared = await Task.Run( () => Prepare( mount ) );
+		var prepared = await mount.RunWorker( _ => Prepare( mount ) );
 		if ( prepared is null ) return null;
 		await GameTask.MainThread();
 		return CellObjects.BuildForBrowsing( mount, prepared, Path );
@@ -269,7 +269,7 @@ abstract class ActorModelLoader( bool animated, ActorBody body ) : ResourceLoade
 
 	Task<PreparedActor> Preparing( OblivionMount mount )
 	{
-		lock ( _gate ) return _preparing ??= Task.Run( () => TryPrepare( mount ) );
+		lock ( _gate ) return _preparing ??= mount.RunWorker( _ => TryPrepare( mount ) );
 	}
 
 	/// <summary>Builds the model once (main thread); the decoded data is let go after, the model keeps what it needs.</summary>
