@@ -181,32 +181,46 @@ sealed class OblivionCreatureNpc : BaseNpc
 			$"path grids {PathGridStore.Count} cells, navmesh {(nav.IsEnabled ? closest is { } c ? $"{c.Distance( WorldPosition ):0} away" : "none within 200" : "off")}, sequence {_sequence}" );
 	}
 
-	/// <summary>Idle, walk or run by how fast the agent is going, the walk and run played at the rate that matches it.</summary>
+	float _smoothedSpeed;
+	RealTimeSince _sinceSequenceChange = 10;
+
+	/// <summary>
+	/// Idle, walk or run, as the game picks its movement animation from whether the actor is moving and how fast, not from
+	/// each frame's velocity: a blocked agent's velocity flickers, which restarted the sequence every frame (the pops to the
+	/// bind pose). So the speed is smoothed, moving means the agent is navigating at some pace, a change holds for a moment,
+	/// and sequences blend into each other.
+	/// </summary>
 	void Animate()
 	{
 		if ( !Renderer.IsValid() ) return;
 		_speeds ??= ActorLocomotion.Get( Renderer.Model?.ResourcePath ) ?? ActorLocomotion.Get( Renderer.Model?.Name );
 		var agent = GetComponent<NavMeshAgent>();
 		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
+		_smoothedSpeed += (speed - _smoothedSpeed) * Math.Clamp( Time.Delta * 6, 0, 1 );
 		float scale = Renderer.LocalScale.x > 0 ? Renderer.LocalScale.x : 1; // a scaled model's root travels scaled
+		bool moving = agent.IsValid() && agent.IsNavigating && _smoothedSpeed > 4;
 
 		string sequence = "idle";
 		float rate = 1;
-		if ( speed > 2 && _speeds is not null )
+		if ( moving && _speeds is not null )
 		{
 			float walk = _speeds.GetValueOrDefault( "forward" ) * scale, run = _speeds.GetValueOrDefault( "fastforward" ) * scale;
-			bool running = run > 0 && (walk <= 0 || speed > (walk + run) * 0.5f);
+			var navigation = GetComponent<NavigationLayer>();
+			float walkSpeed = navigation?.WalkSpeed ?? walk, runSpeed = navigation?.RunSpeed ?? run;
+			bool running = run > 0 && _smoothedSpeed > (walkSpeed + runSpeed) * 0.5f;
 			sequence = running ? "fastforward" : walk > 0 ? "forward" : "idle";
 			float animated = running ? run : walk;
-			if ( animated > 0 ) rate = Math.Clamp( speed / animated, 0.25f, 3f );
+			if ( animated > 0 ) rate = Math.Clamp( _smoothedSpeed / animated, 0.5f, 3f );
 		}
-		if ( _sequence != sequence )
+		if ( _sequence != sequence && (_sequence is null || _sinceSequenceChange > 0.4f) )
 		{
 			Renderer.UseAnimGraph = false;
+			Renderer.Sequence.Blending = true;
 			Renderer.Sequence.Name = sequence;
 			Renderer.Sequence.Looping = true;
 			_sequence = sequence;
+			_sinceSequenceChange = 0;
 		}
-		Renderer.Sequence.PlaybackRate = rate;
+		Renderer.Sequence.PlaybackRate = _sequence == "idle" ? 1 : rate;
 	}
 }
