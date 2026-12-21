@@ -99,12 +99,20 @@ A cell is 4096 units, which is 2304 in. All of Tamriel spans about X −147k…1
 
 ## Build, test, deploy
 
-Uses the .NET 11 SDK in `~/.dotnet` and the s&box install at `/mnt/systems/SteamLibrary/steamapps/common/sbox`. Override the install path with `-p:SboxDir=...`.
+Needs the .NET 11 SDK. The build looks for s&box in Steam's default library (`C:\Program Files (x86)\Steam\steamapps\common\sbox` on Windows, `~/.local/share/Steam/steamapps/common/sbox` on Linux). If yours is elsewhere, point it there in any of these ways:
+
+- pass `-p:SboxDir=/path/to/sbox` to `dotnet`;
+- set the `SboxDir` environment variable;
+- create a `Directory.Build.local.props` next to `Directory.Build.props` (it's git-ignored):
+
+  ```xml
+  <Project><PropertyGroup><SboxDir>/path/to/sbox</SboxDir></PropertyGroup></Project>
+  ```
 
 ```sh
-~/.dotnet/dotnet test tests/Oblivion.Tests                                   # all tests
-~/.dotnet/dotnet test tests/Oblivion.Tests --filter Category=Synthetic       # Tier 1 only
-~/.dotnet/dotnet build src/Sandbox.Mounting.Oblivion -c Release -p:DeployToSbox=true   # -> sbox/mounts/oblivion/ (dll + Assets, shaders cooked there)
+dotnet test tests/Oblivion.Tests                                   # all tests
+dotnet test tests/Oblivion.Tests --filter Category=Synthetic       # Tier 1 only
+dotnet build src/Sandbox.Mounting.Oblivion -c Release -p:DeployToSbox=true   # -> sbox/mounts/oblivion/ (dll + Assets, shaders cooked there)
 ```
 
 Close s&box before deploying shaders; a DLL-only change just needs s&box restarted. Then start s&box, enable **The Elder Scrolls IV: Oblivion** in the mount list, and pick the **Tamriel (Cyrodiil)** map.

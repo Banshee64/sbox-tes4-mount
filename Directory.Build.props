@@ -1,8 +1,10 @@
 <Project>
 
+  <Import Project="Directory.Build.local.props" Condition="Exists('$(MSBuildThisFileDirectory)Directory.Build.local.props')" />
+
   <PropertyGroup>
-    <!-- Path to the s&box install. Override with: dotnet build -p:SboxDir=/path/to/sbox -->
-    <SboxDir Condition="'$(SboxDir)' == '' And Exists('/mnt/systems/SteamLibrary/steamapps/common/sbox')">/mnt/systems/SteamLibrary/steamapps/common/sbox</SboxDir>
+    <!-- Path to the s&box install. Set it with -p:SboxDir=/path/to/sbox, the SboxDir environment variable,
+         or a git-ignored Directory.Build.local.props next to this file. Otherwise Steam's default library is used. -->
     <SboxDir Condition="'$(SboxDir)' == '' And '$(OS)' == 'Windows_NT'">C:\Program Files (x86)\Steam\steamapps\common\sbox</SboxDir>
     <SboxDir Condition="'$(SboxDir)' == ''">$(HOME)/.local/share/Steam/steamapps/common/sbox</SboxDir>
     <SboxManagedDir>$(SboxDir)/bin/managed</SboxManagedDir>

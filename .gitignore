@@ -7,3 +7,4 @@ TestResults/
 __pycache__/
 # side-by-side screenshots of both games (local only)
 compare/
+Directory.Build.local.props
