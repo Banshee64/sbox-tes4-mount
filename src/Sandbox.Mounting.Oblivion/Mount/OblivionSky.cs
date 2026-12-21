@@ -19,6 +19,8 @@ internal static class OblivionSky
 	/// <summary>The hour the Tamriel scene is built at, 0-24 (the GameHour global); the settings' time of day starts here too.</summary>
 	public const float Hour = 12f;
 	public const int CubeSize = 512;
+	/// <summary>The sky setting's faces while its day-night cycle runs: a quarter the work, so the sky keeps up with the light.</summary>
+	public const int MovingCubeSize = 256;
 
 	public const string SkyObjectName = "sky";
 
@@ -217,17 +219,17 @@ internal static class OblivionSky
 	}
 
 	/// <summary>Draws the sky for a state into cube-map face data (RGBA16F, linear), on any thread.</summary>
-	public static byte[] Bake( OblivionMount mount, Weather weather, Climate climate, SkyState state )
+	public static byte[] Bake( OblivionMount mount, Weather weather, Climate climate, SkyState state, int size = CubeSize )
 	{
-		var faces = SkyRenderer.Render( Assets( mount ).InputFor( weather, climate, state ), CubeSize );
-		var data = new byte[6 * CubeSize * CubeSize * 8];
+		var faces = SkyRenderer.Render( Assets( mount ).InputFor( weather, climate, state ), size );
+		var data = new byte[6 * size * size * 8];
 		var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>( data );
 		for ( int f = 0; f < 6; f++ )
 		{
 			var face = faces[f];
-			for ( int p = 0; p < CubeSize * CubeSize; p++ )
+			for ( int p = 0; p < size * size; p++ )
 			{
-				int o = (f * CubeSize * CubeSize + p) * 4;
+				int o = (f * size * size + p) * 4;
 				halves[o] = BitConverter.HalfToUInt16Bits( (Half)Linear( face[p * 3] ) );
 				halves[o + 1] = BitConverter.HalfToUInt16Bits( (Half)Linear( face[p * 3 + 1] ) );
 				halves[o + 2] = BitConverter.HalfToUInt16Bits( (Half)Linear( face[p * 3 + 2] ) );
@@ -238,8 +240,8 @@ internal static class OblivionSky
 	}
 
 	/// <summary>A cube texture from <see cref="Bake"/>'s data (main thread).</summary>
-	public static Texture CreateCube( byte[] data, string name ) =>
-		Texture.CreateCube( CubeSize, CubeSize, ImageFormat.RGBA16161616F )
+	public static Texture CreateCube( byte[] data, string name, int size = CubeSize ) =>
+		Texture.CreateCube( size, size, ImageFormat.RGBA16161616F )
 			.WithName( name )
 			.WithMips( 1 )
 			.WithData( data )

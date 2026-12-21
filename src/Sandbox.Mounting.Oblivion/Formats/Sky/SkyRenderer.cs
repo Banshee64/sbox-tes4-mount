@@ -78,7 +78,8 @@ public static class SkyRenderer
 			}
 
 		var faces = new float[6][];
-		for ( int f = 0; f < 6; f++ )
+		// The six faces share only read-only input: each on its own thread
+		System.Threading.Tasks.Parallel.For( 0, 6, f =>
 		{
 			var target = new Target( size, Faces[f] );
 			var fog = input.State.Color( WeatherColorType.Fog );
@@ -165,7 +166,7 @@ public static class SkyRenderer
 				DrawBillboard( target, glareAt, SunGlareSize, glare, tint, input.SunGlareAlpha );
 
 			faces[f] = target.Pixels;
-		}
+		} );
 		return faces;
 	}
 

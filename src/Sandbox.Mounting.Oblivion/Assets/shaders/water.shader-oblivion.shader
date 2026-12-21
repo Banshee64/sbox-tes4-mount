@@ -403,10 +403,11 @@ public struct OblivionWater : ISurface
 		o.Roughness = max( 0.001, Roughness );
 		if ( !lighting.FogEnabled() ) return float4( color, 1 );
 
-		// Fog as the engine's water applies it: what came from the captures and the refraction copy may already hold fog
-		float3 selectedFactor = reflectionShare * fresnel * ( 1 - transmission );
-		float3 reflectedCapture = capturedReflection * selectedFactor;
-		float3 reflectedCoverageColor = captureWeight * selectedFactor;
+		// Fog as the engine's water applies it, but for the reflection: the game fogs the whole surface by its own distance
+		// (its BSFogProperty), reflection map and all, and the capture's sky is unfogged (the sky's SkyAffect is 0), so far
+		// water reflecting it would show the bare sky to the horizon. Only the refraction copy may already hold fog.
+		float3 reflectedCapture = 0;
+		float3 reflectedCoverageColor = 0;
 		float captured = saturate( 2 - 4 * distance / i.FarPlane );
 		float3 remote = transmitted * captured + reflectedCapture;
 		float3 remoteCoverage = transmittedCoverage * captured + reflectedCoverageColor;

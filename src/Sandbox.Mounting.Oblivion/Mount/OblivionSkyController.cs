@@ -53,6 +53,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	Task<byte[]> _bake;
 	float _bakeHour = float.NaN, _stateHour = float.NaN;
 	int _bakeDays = -1, _stateDays = -1;
+	int _bakeSize, _shownSize;
 	RealTimeSince _sinceBake;
 	RealTimeSince _sinceGlint;
 	Weather _weather;
@@ -132,21 +133,27 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		{
 			_bake = null;
 			if ( done.IsCompletedSuccessfully && done.Result is { } data )
+			{
+				_shownSize = _bakeSize;
 				ShowCube( data );
+			}
 			else if ( done.Exception is { } error )
 				OblivionLog.Error( "couldn't bake the sky", error );
 		}
 
 		// Another bake once the hour has moved a game minute (two real seconds at 30×), one at a time
-		if ( _bake is null && _sinceBake > 0.25f && (HourDistance( hour, _bakeHour ) >= 1f / 60 || daysPassed != _bakeDays || float.IsNaN( _bakeHour )) )
+		// (smaller faces while the cycle runs; full size again once it stops)
+		int size = OblivionSettings.DayNightCycle ? OblivionSky.MovingCubeSize : OblivionSky.CubeSize;
+		if ( _bake is null && _sinceBake > 0.25f && (HourDistance( hour, _bakeHour ) >= 1f / 60 || daysPassed != _bakeDays || float.IsNaN( _bakeHour ) || size > _shownSize) )
 		{
+			_bakeSize = size;
 			_sinceBake = 0;
 			_bakeHour = hour;
 			_bakeDays = daysPassed;
 			var weather = _weather;
 			var climate = _climate;
 			var state = SkyState.At( weather, climate, hour, daysPassed, OblivionActors.Settings );
-			_bake = mount.RunWorker( _ => OblivionSky.Bake( mount, weather, climate, state ) );
+			_bake = mount.RunWorker( _ => OblivionSky.Bake( mount, weather, climate, state, size ) );
 		}
 	}
 
@@ -154,7 +161,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	{
 		_oldCube?.Dispose(); // the cube before last: the material moved off it a bake ago
 		_oldCube = _cube;
-		_cube = OblivionSky.CreateCube( data, $"oblivion/sky_settings_{(int)(_bakeHour * 60)}" );
+		_cube = OblivionSky.CreateCube( data, $"oblivion/sky_settings_{(int)(_bakeHour * 60)}", _shownSize );
 		if ( _material is null )
 			_material = OblivionSky.CreateMaterial( $"oblivion_sky_settings_{GetHashCode():x}", _cube );
 		else
@@ -219,6 +226,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		_active = true;
 		_stateHour = _bakeHour = float.NaN;
 		_stateDays = _bakeDays = -1;
+		_shownSize = 0;
 		_sinceGlint = 1;
 		_sinceBake = 1;
 		OblivionLog.Info( $"sky setting on in '{Scene.Name}' ({_weather.EditorId}, {_climate.EditorId}), {_disabled.Count} map components switched off" );
