@@ -20,7 +20,7 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | ![A stone footbridge over a stream, the White-Gold Tower behind](docs/screenshots/stone-bridge-white-gold-tower.jpg) | ![Lake Rumare and the Imperial City from the hills above](docs/screenshots/lake-rumare-from-above.jpg) |
 | A stone footbridge, the White-Gold Tower behind: `.spt` trees, water and sky | Lake Rumare and the Imperial City from above: streamed terrain with distant land and objects |
 | ![A walled castle on a lake among pine forest](docs/screenshots/lakeside-castle.jpg) | ![An Ayleid ruin on a lakeshore, with a mud crab](docs/screenshots/ayleid-ruin-lakeshore.jpg) |
-| A castle on its lake, with the forest and mountains in the haze | An Ayleid ruin by a jetty (and a mud crab) |
+| Bravil on its lake, with the forest and mountains in the haze | An Ayleid ruin outside the Imperial Sewers (and a mud crab) |
 
 ## Status
 
