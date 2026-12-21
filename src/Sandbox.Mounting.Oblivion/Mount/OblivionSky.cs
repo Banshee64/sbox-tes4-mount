@@ -18,9 +18,8 @@ internal static class OblivionSky
 {
 	/// <summary>The hour the Tamriel scene is built at, 0-24 (the GameHour global); the settings' time of day starts here too.</summary>
 	public const float Hour = 12f;
-	public const int CubeSize = 512;
-	/// <summary>The sky setting's faces while its day-night cycle runs: a quarter the work, so the sky keeps up with the light.</summary>
-	public const int MovingCubeSize = 256;
+	/// <summary>The baked sky's faces: about a screen texel per texel at the usual field of view (a bake takes a fraction of a second).</summary>
+	public const int CubeSize = 1024;
 
 	public const string SkyObjectName = "sky";
 
@@ -223,9 +222,9 @@ internal static class OblivionSky
 	{
 		var faces = SkyRenderer.Render( Assets( mount ).InputFor( weather, climate, state ), size );
 		var data = new byte[6 * size * size * 8];
-		var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>( data );
-		for ( int f = 0; f < 6; f++ )
+		System.Threading.Tasks.Parallel.For( 0, 6, f =>
 		{
+			var halves = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, ushort>( data.AsSpan() );
 			var face = faces[f];
 			for ( int p = 0; p < size * size; p++ )
 			{
@@ -235,7 +234,7 @@ internal static class OblivionSky
 				halves[o + 2] = BitConverter.HalfToUInt16Bits( (Half)Linear( face[p * 3 + 2] ) );
 				halves[o + 3] = BitConverter.HalfToUInt16Bits( (Half)1f );
 			}
-		}
+		} );
 		return data;
 	}
 

@@ -65,6 +65,9 @@ public static class SkyRenderer
 	public static Vector3 Direction( int face, float u, float v ) => Faces[face].F + Faces[face].U * u + Faces[face].V * v;
 
 	/// <summary>Renders the faces: <c>size × size</c> RGB floats each, display values.</summary>
+	/// <summary>The stars' supersampling per axis.</summary>
+	public const int StarSamples = 2;
+
 	public static float[][] Render( Input input, int size )
 	{
 		// The stars' models turned once (Stars::Update: MakeRotation about fStarsRotateXAxis/Y/Z) for all six faces
@@ -101,10 +104,13 @@ public static class SkyRenderer
 			{
 				var starColor = input.State.Color( WeatherColorType.Stars );
 				float starAlpha = input.State.StarsAlpha;
+				// Drawn at StarSamples× the face's resolution and averaged down: a star is about a texel, and as the sky turns
+				// between bakes it would hop from texel to texel; supersampled, it slides across them
+				var starTarget = new Target( size * StarSamples, Faces[f] );
 				foreach ( var (piece, turned) in stars )
 				{
 					var mesh = piece.Mesh;
-					target.Draw( turned, mesh.Indices, i =>
+					starTarget.Draw( turned, mesh.Indices, i =>
 					{
 						var (color, uv) = Vertex( mesh, i, null );
 						// the horizon fade rides in x, which the shader doesn't otherwise use, so it interpolates exactly
@@ -115,6 +121,7 @@ public static class SkyRenderer
 						return new Vector4( new Vector3( texel.X, texel.Y, texel.Z ) * starColor, texel.W * a.W * starAlpha * a.X );
 					}, Blend.Additive );
 				}
+				target.AddDownsampled( starTarget, StarSamples );
 			}
 
 			// The sun's disc, additive, tinted by the sun colour (Sun.cpp; SKYT.vso, SKYTEX.pso)
@@ -213,6 +220,25 @@ public static class SkyRenderer
 	sealed class Target( int size, (Vector3 F, Vector3 U, Vector3 V) axes )
 	{
 		public readonly float[] Pixels = new float[size * size * 3];
+
+		/// <summary>Adds a target <paramref name="factor"/>× this one's size, each texel the mean of its factor² samples.</summary>
+		public void AddDownsampled( Target fine, int factor )
+		{
+			int fineSize = size * factor;
+			float scale = 1f / (factor * factor);
+			for ( int y = 0; y < size; y++ )
+				for ( int x = 0; x < size; x++ )
+				{
+					float r = 0, g = 0, b = 0;
+					for ( int sy = 0; sy < factor; sy++ )
+					{
+						int row = ((y * factor + sy) * fineSize + x * factor) * 3;
+						for ( int sx = 0; sx < factor; sx++, row += 3 ) { r += fine.Pixels[row]; g += fine.Pixels[row + 1]; b += fine.Pixels[row + 2]; }
+					}
+					int o = (y * size + x) * 3;
+					Pixels[o] += r * scale; Pixels[o + 1] += g * scale; Pixels[o + 2] += b * scale;
+				}
+		}
 
 		public void Clear( Vector3 color )
 		{

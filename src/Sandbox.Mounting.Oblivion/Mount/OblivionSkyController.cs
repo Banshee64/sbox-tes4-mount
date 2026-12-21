@@ -142,8 +142,7 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		}
 
 		// Another bake once the hour has moved a game minute (two real seconds at 30×), one at a time
-		// (smaller faces while the cycle runs; full size again once it stops)
-		int size = OblivionSettings.DayNightCycle ? OblivionSky.MovingCubeSize : OblivionSky.CubeSize;
+		int size = OblivionSky.CubeSize;
 		if ( _bake is null && _sinceBake > 0.25f && (HourDistance( hour, _bakeHour ) >= 1f / 60 || daysPassed != _bakeDays || float.IsNaN( _bakeHour ) || size > _shownSize) )
 		{
 			_bakeSize = size;
