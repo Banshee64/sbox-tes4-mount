@@ -17,10 +17,10 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 
 | | |
 |---|---|
-| ![The Imperial City across Lake Rumare, with an airboat from the Half-Life 2 mount](docs/screenshots/lake-rumare-imperial-city.jpg) | ![The Imperial City walls and the White-Gold Tower](docs/screenshots/imperial-city-walls.jpg) |
-| Lake Rumare and the Imperial City, with the game's water, sky and distant land (and an airboat from s&box's Half-Life 2 mount) | On the Imperial City walls |
-| ![A wooden bridge over a river among wooded hills](docs/screenshots/river-bridge-hills.jpg) | ![A wayshrine overlooking the forest, the White-Gold Tower in the haze](docs/screenshots/shrine-view-white-gold-tower.jpg) |
-| A river crossing: streamed terrain, objects and `.spt` trees | A wayshrine above the forest, the White-Gold Tower in the distance haze |
+| ![A stone footbridge over a stream, the White-Gold Tower behind](docs/screenshots/stone-bridge-white-gold-tower.jpg) | ![Lake Rumare and the Imperial City from the hills above](docs/screenshots/lake-rumare-from-above.jpg) |
+| A stone footbridge, the White-Gold Tower behind: `.spt` trees, water and sky | Lake Rumare and the Imperial City from above: streamed terrain with distant land and objects |
+| ![A walled castle on a lake among pine forest](docs/screenshots/lakeside-castle.jpg) | ![An Ayleid ruin on a lakeshore, with a mud crab](docs/screenshots/ayleid-ruin-lakeshore.jpg) |
+| A castle on its lake, with the forest and mountains in the haze | An Ayleid ruin by a jetty (and a mud crab) |
 
 ## Status
 
