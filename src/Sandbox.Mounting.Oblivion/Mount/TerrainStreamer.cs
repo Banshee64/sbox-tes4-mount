@@ -607,7 +607,8 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 		{
 			var body = water.Body;
 			if ( !body.IsValid() || !MayBeUnder( body, eye ) ) continue;
-			if ( !water.FogDone )
+			// the engine remakes its underwater volume (and fog) when it toggles: set the remade fog up again
+			if ( !water.FogDone || !water.Fog.IsValid() )
 				water.FogDone = mount.ApplyUnderwaterConstants( body, water.Type, ref water.Fog, true );
 			sunlight ??= sky.Color( WeatherColorType.Sunlight );
 			mount.UpdateUnderwater( body, water.Type, eye.z, sunlight.Value );
@@ -722,6 +723,15 @@ public sealed class OblivionTerrainStreamer : Component, Sandbox.Internal.IUpdat
 				OblivionMount.Current?.ReleaseWorldCaches();
 			}
 		}
+	}
+
+	/// <summary>For oblivion_pos: the loaded cells and what the distant land and objects show.</summary>
+	public string Describe()
+	{
+		int ready = 0;
+		foreach ( var slot in _slots.Values ) if ( slot.TerrainReady ) ready++;
+		var focus = _focusCells.Count > 0 ? $"{_focusCells[0].X},{_focusCells[0].Y}" : "none";
+		return $"streaming around cell {focus}: {ready}/{_slots.Count} cells loaded; {_distantLand?.Describe() ?? "no distant land"}; {_distantObjects?.Describe() ?? "no distant objects"}; camera far plane {Scene.Camera?.ZFar:0}";
 	}
 
 	/// <summary>Logs the first focus cell and each time a ring finishes loading, so streaming can be followed in the log.</summary>

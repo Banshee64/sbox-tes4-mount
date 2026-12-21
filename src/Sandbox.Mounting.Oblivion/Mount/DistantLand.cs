@@ -103,6 +103,10 @@ internal sealed class DistantLand
 		}
 	}
 
+	/// <summary>For oblivion_pos: the blocks spawned, shown and failed.</summary>
+	public string Describe() =>
+		$"distant land: {_blocks.Count( b => b.Object.IsValid() )}/{_blocks.Count} blocks spawned, {_blocks.Count( b => b.Object.IsValid() && b.Object.Enabled )} shown, {_blocks.Count( b => b.Failed )} failed";
+
 	static bool InRange( DistantLandBlock block, Vector3 point )
 	{
 		float x = point.x / OblivionUnits.Scale, y = point.y / OblivionUnits.Scale;

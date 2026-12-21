@@ -137,6 +137,8 @@ static class Comparison
 		var v = Viewpoint.Of( "here", camera );
 		var (cx, cy) = OblivionUnits.CellAt( camera.WorldPosition );
 		Log.Info( $"Oblivion: camera at s&box {camera.WorldPosition} angles {camera.WorldRotation.Angles()}; Oblivion {v} (cell {cx},{cy}); in Oblivion: {(v.Batch() + v.BatchAim()).Replace( '\n', ';' )}" );
+		if ( OblivionTerrainStreamer.Current is { } streamer )
+			Log.Info( $"Oblivion: {streamer.Describe()}" );
 	}
 
 	[ConCmd( "oblivion_mark", Help = "Adds the camera's view to the comparison viewpoints (optional name) and rewrites the Oblivion batch files." )]

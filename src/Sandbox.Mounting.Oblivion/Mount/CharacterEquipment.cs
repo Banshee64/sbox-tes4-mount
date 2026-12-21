@@ -21,7 +21,7 @@ partial class OblivionCreatureNpc
 	public (List<uint> Worn, WeaponRecord Weapon) Outfit { get; private set; }
 
 	GameObject _weaponObject;
-	IDisposable _placementHook;
+	OblivionBoneFollower _weaponFollower, _scabbardFollower;
 
 	/// <summary>The weapon formulas on the mounted game's settings (made again when a remount brings new ones).</summary>
 	public static WeaponFormulas WeaponRules
@@ -83,20 +83,21 @@ partial class OblivionCreatureNpc
 
 	async Task LoadWeaponModel( string model )
 	{
-		var path = model.Replace( '\\', '/' ).ToLowerInvariant();
-		if ( !path.StartsWith( "meshes/" ) ) path = "meshes/" + path;
-		if ( path.EndsWith( ".nif" ) ) path = path[..^4];
+		var path = model.Replace( '/', '\\' ).ToLowerInvariant();
+		if ( !path.StartsWith( "meshes\\" ) ) path = "meshes\\" + path;
+		if ( OblivionMount.Current is not { } mount ) return;
 		try
 		{
-			var loaded = await Model.LoadAsync( $"mount://oblivion/{path}.vmdl" );
-			if ( !this.IsValid() || loaded is not { IsError: false } ) return;
-			_weaponObject = new GameObject( GameObject, true, "Weapon" );
-			_weaponObject.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked | GameObjectFlags.Hidden;
-			_weaponObject.AddComponent<ModelRenderer>().Model = loaded;
+			// decoded on a worker; the weapon and its scabbard ("Scb") built apart, as the game splits them
+			var prepared = await mount.RunWorker( _ => CellObjects.PrepareForBrowsing( mount, path ) );
+			await GameTask.MainThread();
+			if ( !this.IsValid() || prepared is null ) return;
+			var (weapon, scabbard) = CellObjects.BuildWeaponModels( mount, prepared );
+			if ( weapon is null ) return;
+			_weaponObject = Attach( "Weapon", weapon, out _weaponFollower );
+			if ( scabbard is not null )
+				Attach( "Scabbard", scabbard, out _scabbardFollower );
 			UpdateWeaponPlacement();
-			// each frame once the animation has posed the bones (the scene's animation runs at UpdateBones, order 0, after
-			// every component's OnUpdate), so the weapon sits on this frame's pose rather than the last one
-			_placementHook ??= Scene.AddHook( GameObjectSystem.Stage.UpdateBones, 100, UpdateWeaponPlacement, nameof( OblivionCreatureNpc ), "weapon on its bone" );
 		}
 		catch ( Exception e ) { OblivionLog.Error( $"weapon model {path} for '{GameObject.Name}'", e ); }
 	}
@@ -126,19 +127,36 @@ partial class OblivionCreatureNpc
 			_weaponInHand = _drawWanted;
 			_switchAt = -1;
 		}
+		UpdateWeaponPlacement();
 	}
 
-	/// <summary>Keeps the weapon on its node: in hand once drawn, sheathed otherwise.</summary>
+	/// <summary>A drawn-only child that follows one of the body's bones (on its own, so it keeps following the ragdoll).</summary>
+	GameObject Attach( string name, Model model, out OblivionBoneFollower follower )
+	{
+		var go = new GameObject( GameObject, true, name );
+		go.Flags |= GameObjectFlags.NotSaved | GameObjectFlags.NotNetworked | GameObjectFlags.Hidden;
+		go.AddComponent<ModelRenderer>().Model = model;
+		follower = go.AddComponent<OblivionBoneFollower>();
+		follower.Body = Renderer;
+		follower.Bone = SheathBone;
+		return go;
+	}
+
+	/// <summary>Where it sheathes its weapon: BackWeapon for two-handers, staves and bows, else SideWeapon.</summary>
+	string SheathBone => Weapon?.Type is 1 or 3 or 4 or 5 ? "BackWeapon" : "SideWeapon";
+
+	/// <summary>Moves the weapon to its node: in hand once drawn, sheathed otherwise (the scabbard stays sheathed).</summary>
 	void UpdateWeaponPlacement()
 	{
-		if ( !this.IsValid() || !_weaponObject.IsValid() || !Renderer.IsValid() || Weapon is null ) return;
-		string bone = _weaponInHand ? "Weapon" : Weapon.Type is 1 or 3 or 4 or 5 ? "BackWeapon" : "SideWeapon";
-		bool found = Renderer.TryGetBoneTransform( bone, out var transform );
-		if ( found ) _weaponObject.WorldTransform = transform.WithScale( 1 );
+		if ( !this.IsValid() || !_weaponFollower.IsValid() || Weapon is null ) return;
+		_weaponFollower.Body = Renderer;
+		if ( _scabbardFollower.IsValid() ) _scabbardFollower.Body = Renderer;
+		string bone = _weaponInHand ? "Weapon" : SheathBone;
 		if ( _placedOn != bone )
 		{
 			_placedOn = bone;
-			OblivionLog.Debug( $"'{GameObject.Name}' weapon {Weapon.EditorId} on {bone}{(found ? "" : " (bone not found)")}" );
+			_weaponFollower.Bone = bone;
+			OblivionLog.Debug( $"'{GameObject.Name}' weapon {Weapon.EditorId} on {bone}" );
 		}
 	}
 }

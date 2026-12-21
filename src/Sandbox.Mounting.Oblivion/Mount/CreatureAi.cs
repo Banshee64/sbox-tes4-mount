@@ -152,8 +152,6 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 
 	protected override void OnDestroy()
 	{
-		_placementHook?.Dispose();
-		_placementHook = null;
 		base.OnDestroy();
 	}
 

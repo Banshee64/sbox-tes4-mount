@@ -79,6 +79,7 @@ sealed class DistantObjects
 	readonly Dictionary<(int X, int Y), Cell> _spawned = new();
 	readonly DistantWindow _window = new();
 	int _version = -1;
+	int _drewNothing;
 	bool _pending;
 	bool _logged;
 
@@ -155,7 +156,7 @@ sealed class DistantObjects
 			{
 				var (instance, baseObject, model) = items[cell.Placed++];
 				budget--;
-				try { CellObjects.SpawnDistant( _mount, instance, baseObject, model, cell.Object ); }
+				try { if ( CellObjects.SpawnDistant( _mount, instance, baseObject, model, cell.Object ) is null ) _drewNothing++; }
 				catch ( Exception e ) { OblivionLog.Error( $"distant {baseObject.EditorId}", e ); }
 			}
 			if ( show && cell.Placed < items.Count )
@@ -167,6 +168,19 @@ sealed class DistantObjects
 			_logged = true;
 			OblivionLog.Info( $"distant objects: {index.Values.Sum( l => l.Count )} in {index.Count} cells indexed; {_spawned.Values.Sum( c => c.Placed )} placed in {_spawned.Count} cells within {range} of the focus" );
 		}
+	}
+
+	/// <summary>For oblivion_pos: what is placed and shown, and how many placements built no model.</summary>
+	public string Describe()
+	{
+		if ( !_index.IsCompletedSuccessfully ) return _index.IsCompleted ? "distant objects failed to index" : "distant objects still indexing";
+		int shown = 0, placed = 0;
+		foreach ( var cell in _spawned.Values )
+		{
+			placed += cell.Placed;
+			if ( cell.Object.IsValid() && cell.Object.Enabled ) shown++;
+		}
+		return $"distant objects: {_window.Cells.Count} cells in range, {_spawned.Count} kept, {shown} shown, {placed} placed ({_drewNothing} built no model), {(_pending ? "more to place" : "all placed")}";
 	}
 
 	public void Destroy() => _root?.Destroy();

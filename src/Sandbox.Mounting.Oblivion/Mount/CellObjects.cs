@@ -57,6 +57,8 @@ sealed class PreparedModel
 		/// NiVertexColorProperty lighting mode of emissive only), vertex colours standing in for that colour (vertex mode 1).
 		/// </summary>
 		public bool Additive, Unlit, EmissiveVertexColors;
+		/// <summary>Under a weapon's "Scb" node: the scabbard, which the game moves onto the sheath bone for good (BipedAnim).</summary>
+		public bool Scabbard;
 		/// <summary>The NiMaterialProperty's emissive colour (kept for unlit and animated parts only).</summary>
 		public System.Numerics.Vector3 Emissive;
 		/// <summary>Where its texturing or material property is animated: the model and properties (one material each), and their animation.</summary>
@@ -529,9 +531,39 @@ static class CellObjects
 			Vertices = vertices,
 			Indices = part.Indices,
 			Bounds = BBox.FromPoints( vertices.Select( v => v.Position ) ),
+			Scabbard = IsScabbard( part.Name ) || Array.Exists( part.Ancestors, IsScabbard ),
 		};
 		ApplySurface( mount, part, prepared, animated );
+		// An untextured part without vertex colours is its material's diffuse colour (Gamebryo lights the material's diffuse
+		// when no vertex colours replace it): the black planes behind grates and doorways (material "black", diffuse 0)
+		if ( prepared.Texture is null && !colors && part.Diffuse != System.Numerics.Vector3.One )
+		{
+			var d = new Color32( Byte( part.Diffuse.X ), Byte( part.Diffuse.Y ), Byte( part.Diffuse.Z ), 255 );
+			for ( int i = 0; i < count; i++ ) vertices[i].Color = d;
+			prepared.VertexColors = true;
+		}
 		return prepared;
+	}
+
+	static bool IsScabbard( string name ) => string.Equals( name, "Scb", StringComparison.OrdinalIgnoreCase );
+
+	/// <summary>
+	/// A weapon's two models (main thread): the weapon without its scabbard, and the scabbard ("Scb") alone or null, which
+	/// the game re-parents to the sheath bone when it attaches the weapon (BipedAnim, RemoveScabard), so it stays there
+	/// while the weapon is drawn. Built once per weapon and shared; drawn only, no collision.
+	/// </summary>
+	public static (Model Weapon, Model Scabbard) BuildWeaponModels( OblivionMount mount, PreparedModel prepared )
+	{
+		var key = prepared.Path;
+		if ( !_models.TryGetValue( key + "#weapon", out var weapon ) )
+		{
+			var parts = prepared.Parts.Where( p => !p.Scabbard ).ToList();
+			var scabbard = prepared.Parts.Where( p => p.Scabbard ).ToList();
+			weapon = parts.Count == 0 ? null : BuildModel( mount, new PreparedModel { Path = key, Parts = parts }, $"oblivion/{key.Replace( '\\', '/' )}_weapon.vmdl" );
+			_models[key + "#weapon"] = weapon;
+			_models[key + "#scabbard"] = scabbard.Count == 0 ? null : BuildModel( mount, new PreparedModel { Path = key, Parts = scabbard }, $"oblivion/{key.Replace( '\\', '/' )}_scabbard.vmdl" );
+		}
+		return (weapon, _models[key + "#scabbard"]);
 	}
 
 	static byte Byte( float v ) => (byte)Math.Clamp( (int)MathF.Round( v * 255 ), 0, 255 );
@@ -690,9 +722,13 @@ static class CellObjects
 	{
 		if ( _models.TryGetValue( prepared.Path, out var existing ) )
 			return existing;
-		if ( prepared.Stripped ) return null; // its Model was dropped with the world's caches; the next decode builds it again
-		var model = BuildModel( mount, prepared, $"oblivion/{prepared.Path.Replace( '\\', '/' )}.vmdl" );
-		_models[prepared.Path] = model;
+		// stripped, but its Model went with the world's caches (another streamer was destroyed while this one held it):
+		// decode it again rather than drawing nothing
+		var key = prepared.Path;
+		if ( prepared.Stripped && (prepared = prepared.Redecode?.Invoke()) is null )
+			return null;
+		var model = BuildModel( mount, prepared, $"oblivion/{key.Replace( '\\', '/' )}.vmdl" );
+		_models[key] = model;
 		prepared.Strip(); // placed copies only need the Model now
 		return model;
 	}

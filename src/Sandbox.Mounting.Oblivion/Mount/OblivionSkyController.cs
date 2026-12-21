@@ -44,6 +44,9 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 
 	bool _active;
 	readonly List<Component> _disabled = new();
+	/// <summary>The map's own sky boxes, showing the setting's sky instead, with the material each had.</summary>
+	readonly List<(SkyBox2D Box, Material Material)> _boxes = new();
+	bool _shownLogged;
 	GameObject _sun, _ambient, _sky, _fog;
 	Material _material;
 	Texture _cube, _oldCube;
@@ -151,21 +154,30 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	{
 		_oldCube?.Dispose(); // the cube before last: the material moved off it a bake ago
 		_oldCube = _cube;
-		_cube = OblivionSky.CreateCube( data, $"oblivion/sky_{_bakeHour:0.00}" );
+		_cube = OblivionSky.CreateCube( data, $"oblivion/sky_settings_{(int)(_bakeHour * 60)}" );
 		if ( _material is null )
 			_material = OblivionSky.CreateMaterial( $"oblivion_sky_settings_{GetHashCode():x}", _cube );
 		else
 			OblivionSky.SetCube( _material, _cube );
 
-		if ( _sky.Components.Get<SkyBox2D>( true ) is { } box )
+		// The first bake: the map's own sky boxes show it (their materials kept to give back); a map without one gets ours
+		if ( _boxes.Count == 0 )
 		{
-			box.SkyMaterial = _material;
-			if ( !box.Enabled )
+			foreach ( var box in Scene.GetAllComponents<SkyBox2D>() )
+				if ( box.IsValid() && box.Enabled && !box.GameObject.IsDescendant( GameObject ) )
+					_boxes.Add( (box, box.SkyMaterial) );
+			if ( _boxes.Count == 0 && _sky.Components.Get<SkyBox2D>( true ) is { } own )
 			{
-				// the first bake: now the map's own sky can go
-				box.Enabled = true;
-				DisableMapComponents<SkyBox2D>();
+				own.Enabled = true;
+				_boxes.Add( (own, null) );
 			}
+		}
+		foreach ( var (box, _) in _boxes )
+			if ( box.IsValid() ) box.SkyMaterial = _material;
+		if ( !_shownLogged )
+		{
+			_shownLogged = true;
+			OblivionLog.Info( $"sky setting: its sky shown on {_boxes.Count} sky box(es) ({string.Join( ", ", _boxes.Select( b => b.Box.GameObject.Name ) )})" );
 		}
 	}
 
@@ -237,6 +249,10 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 	void Deactivate( OblivionMount mount )
 	{
 		_active = false;
+		foreach ( var (box, material) in _boxes )
+			if ( box.IsValid() && material is not null ) box.SkyMaterial = material;
+		_boxes.Clear();
+		_shownLogged = false;
 		foreach ( var go in new[] { _sun, _ambient, _sky, _fog } )
 			if ( go.IsValid() ) go.Destroy();
 		_sun = _ambient = _sky = _fog = null;
