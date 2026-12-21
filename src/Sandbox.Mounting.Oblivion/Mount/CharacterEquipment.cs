@@ -53,7 +53,7 @@ partial class OblivionCreatureNpc
 	public string WeaponSet => WeaponSetFor( Weapon );
 
 	/// <summary>Weapon out: while it fights (not fleeing).</summary>
-	bool WeaponDrawn => CombatTarget.IsValid() && !Fleeing;
+	bool WeaponDrawn => InCombat && !IsFleeing;
 
 	/// <summary>Whether its weapon (or fists) is where it wants it: not mid-draw or mid-sheathe. Creatures always are.</summary>
 	public bool WeaponReady => Stats is not { IsCreature: false } || (_switchAt < 0 && _weaponInHand == _drawWanted && _drawWanted == WeaponDrawn);

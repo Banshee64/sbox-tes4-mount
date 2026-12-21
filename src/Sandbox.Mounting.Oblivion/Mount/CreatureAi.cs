@@ -213,7 +213,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 			// a character (Actor::SetAnimationMoveSpeed, NPC branch): walk groups go at its walk speed, run groups at its
 			// run speed (GetRunSpeed: walk × (athletics × fMoveRunAthleticsMult ÷ 100 + fMoveRunMult)); its fists are up
 			// while it fights, which drops the no-weapon walk bonus
-			float walk = OblivionActors.Movement.CharacterWalk( Stats.Speed, CombatTarget.IsValid() );
+			float walk = OblivionActors.Movement.CharacterWalk( Stats.Speed, InCombat );
 			navigation.WalkSpeed = walk * scale * OblivionUnits.Scale;
 			navigation.RunSpeed = OblivionActors.Movement.Run( walk, Stats.Athletics ) * scale * OblivionUnits.Scale;
 		}
@@ -224,7 +224,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 			agent.Acceleration = Math.Max( agent.MaxSpeed * 2, 100 );
 		}
 		_speedsAppliedFor = anims;
-		_speedsAppliedFighting = CombatTarget.IsValid();
+		_speedsAppliedFighting = InCombat;
 	}
 
 	/// <summary>A leveled list's pick: its animated model, its base scale (BNAM) and its controller shape, as its own prefab has.</summary>
@@ -374,8 +374,14 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		base.OnUpdate();
 		if ( Health <= 0 ) return;
 		RefreshModel();
-		UpdateCombatAwareness();
-		UpdateFlee();
+		// The host decides (detection, combat, fleeing, blows); every machine animates from what it shares
+		if ( IsProxy ) ReadShared();
+		else
+		{
+			UpdateCombatAwareness();
+			UpdateFlee();
+			Share();
+		}
 		UpdateEquipment();
 		Animate();
 		ApplyMorphs();
@@ -413,12 +419,13 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 	{
 		if ( !Renderer.IsValid() || PlayingAction ) return;
 		if ( _speeds is not null && !ReferenceEquals( _speeds, _speedsAppliedFor ) ) ApplySpeeds(); // the model (and its travel) is known now
-		else if ( Stats is { IsCreature: false } && CombatTarget.IsValid() != _speedsAppliedFighting ) ApplySpeeds(); // fists up or down
+		else if ( Stats is { IsCreature: false } && InCombat != _speedsAppliedFighting ) ApplySpeeds(); // fists up or down
 		var agent = GetComponent<NavMeshAgent>();
-		float speed = agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
+		// on the host its agent's velocity; elsewhere how far the synced position moved
+		float speed = IsProxy ? RemoteSpeed() : agent.IsValid() ? agent.Velocity.WithZ( 0 ).Length : 0;
 		_smoothedSpeed += (speed - _smoothedSpeed) * Math.Clamp( Time.Delta * 6, 0, 1 );
 		float scale = Scale; // a scaled model's root travels scaled
-		bool moving = agent.IsValid() && agent.IsNavigating && _smoothedSpeed > 4;
+		bool moving = IsProxy ? _smoothedSpeed > 4 : agent.IsValid() && agent.IsNavigating && _smoothedSpeed > 4;
 
 		string sequence = "idle";
 		float rate = 1;
@@ -436,7 +443,7 @@ sealed partial class OblivionCreatureNpc : BaseNpc
 		}
 		// fighting, the hand-to-hand versions of the movement groups where it has them
 		// (a character's weaponless "walk" groups give way to its "handtohand" ones)
-		if ( CombatTarget.IsValid() && !Fleeing && FindSequence( sequence.StartsWith( "walk" ) ? sequence[4..] : sequence ) is { } combatSequence ) sequence = combatSequence;
+		if ( InCombat && !IsFleeing && FindSequence( sequence.StartsWith( "walk" ) ? sequence[4..] : sequence ) is { } combatSequence ) sequence = combatSequence;
 		if ( _action is not null ) { _action = null; _sequence = null; } // an attack just ended: back to moving or standing
 		if ( _sequence != sequence && (_sequence is null || _sinceSequenceChange > 0.4f) )
 		{

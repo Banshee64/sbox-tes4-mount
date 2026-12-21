@@ -455,6 +455,7 @@ partial class OblivionCreatureNpc
 		_actionUntil = Time.Now + Math.Max( sequence.Duration / rate, 0.2f );
 		_sequence = name;
 		_sinceSequenceChange = 0;
+		if ( !IsProxy ) Share();
 		return sequence;
 	}
 
