@@ -239,11 +239,11 @@ static class StreamerWatcher
 					log.Info( $"Oblivion: added the Oblivion settings menu to scene '{scene.Name}' (try {tries})" );
 				}
 				else if ( tries > 40 )
-					log.Info( $"Oblivion: scene '{scene.Name}' has no settings bar (no {MenuBarBridge.InterfaceName}); the sky settings are the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle" );
+					log.Info( $"Oblivion: scene '{scene.Name}' has no settings bar (no {MenuBarBridge.InterfaceName}); the sky settings are the console variables oblivion_sky and oblivion_sky_hour" );
 			}
 			catch ( Exception e )
 			{
-				log.Info( $"Oblivion: couldn't add the settings menu ({(e.InnerException ?? e).Message}); use the console variables oblivion_sky, oblivion_sky_hour and oblivion_sky_cycle [{e}]" );
+				log.Info( $"Oblivion: couldn't add the settings menu ({(e.InnerException ?? e).Message}); use the console variables oblivion_sky and oblivion_sky_hour [{e}]" );
 			}
 		}
 	}

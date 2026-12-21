@@ -148,11 +148,18 @@ public static class SkyRenderer
 					}, Blend.Alpha );
 				}
 				if ( m.Alpha > 0 && moon.Texture is { } moonDisc )
+				{
+					// The disc hides the stars behind it (the game adds it over them, so they show through): the sky's upper
+					// colour first, over the disc's shape
+					var behind = upper * input.Brightness;
+					target.Draw( corners, quad, i => (new Vector4( 1, 1, 1, m.Alpha ), uvs[i]), ( a, uv ) =>
+						new Vector4( behind, Sample( moonDisc, uv, wrap: false ).W * a.W ), Blend.Alpha );
 					target.Draw( corners, quad, i => (new Vector4( 1, 1, 1, m.Alpha ), uvs[i]), ( a, uv ) =>
 					{
 						var texel = Sample( moonDisc, uv, wrap: false );
 						return new Vector4( new Vector3( texel.X, texel.Y, texel.Z ) * input.Brightness, texel.W * a.W );
 					}, Blend.Additive );
+				}
 			}
 
 			// The clouds, upper layer then lower: texture by the layer's cloud colour, alpha texture by vertex alpha (the

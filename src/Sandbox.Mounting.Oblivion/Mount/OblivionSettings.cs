@@ -27,10 +27,6 @@ public static class OblivionSettings
 	[ConVar( "oblivion_sky_hour", Min = 0, Max = 24, Help = "The hour of the day Oblivion's sky shows, 0-24." )]
 	public static float Hour { get; set; } = OblivionSky.Hour;
 
-	/// <summary>Whether the hour runs on, at Oblivion's speed (the TimeScale global: 30 game seconds a real second).</summary>
-	[ConVar( "oblivion_sky_cycle", Help = "Run Oblivion's day-night cycle at the game's speed (its TimeScale, 30×)." )]
-	public static bool DayNightCycle { get; set; }
-
 	/// <summary>GameDaysPassed for the sky (it turns the stars, moves the moons and picks their phase); starts at the GLOB's value.</summary>
 	internal static int DaysPassed { get; set; } = -1;
 
@@ -57,7 +53,6 @@ public static class OblivionSettings
 			menu.AddSeparator();
 			var row = menu.AddWidget( new HourRow() );
 			menu.AboutToShow += _ => row.Refresh();
-			AddToggle( menu, $"Day-night cycle (×{TimeScale:0.##})", () => DayNightCycle, v => DayNightCycle = v );
 		}
 		catch ( Exception ex )
 		{

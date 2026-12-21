@@ -92,14 +92,8 @@ public sealed class OblivionSkyController : Component, Sandbox.Internal.IUpdateS
 		if ( OblivionSettings.DaysPassed < 0 )
 			OblivionSettings.DaysPassed = OblivionSky.InitialDaysPassed( mount );
 
-		// The clock, as Calendar::Update runs it
+		// The hour set (no day-night cycle: the sky is rebaked as a whole, which can't follow a running clock smoothly)
 		float hour = float.IsFinite( OblivionSettings.Hour ) ? Math.Clamp( OblivionSettings.Hour, 0, 24 ) : OblivionSky.Hour;
-		if ( OblivionSettings.DayNightCycle )
-		{
-			var (next, days) = GameClock.Advance( hour, OblivionSettings.DaysPassed, Time.Delta, OblivionSettings.TimeScale );
-			hour = next;
-			OblivionSettings.DaysPassed = days;
-		}
 		if ( hour != OblivionSettings.Hour )
 			OblivionSettings.Hour = hour;
 

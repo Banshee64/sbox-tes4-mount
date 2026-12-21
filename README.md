@@ -45,7 +45,7 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 | Worldspace and cell index (14,686 cells), terrain streamed around the camera and every player, spawn at Talos Bridge | ✅ |
 | Terrain: heights, normals, vertex colours, base and up to 8 blended layers per quadrant, collision | ✅ |
 | Water: ocean and lakes, the game's water shader (`WATER000.pso`) and FFT ripple simulation, planar reflections, underwater fog | ✅ |
-| Sky and weather: baked sky with cloud layers, sun, ambient and fog from the climate's weather; time of day and day-night cycle by console variable | ✅ (the settings menu doesn't appear yet; night lighting is a little off) |
+| Sky and weather: baked sky with cloud layers, sun, ambient and fog from the climate's weather; time of day by console variable | ✅ (the settings menu doesn't appear yet; night lighting is a little off) |
 | Distant land (LOD blocks) and distant objects (`DistantLOD`, `_far` models), cut out under loaded cells | ✅ |
 | Objects: references of each streamed cell, persistent references, enable parents, doors, collision; editor markers hidden | ✅ |
 | Trees: 3D `.spt` trees near you, the game's billboards in the distance, trunk collision | ✅ |
@@ -71,7 +71,6 @@ Nothing is extracted or redistributed. Oblivion Remastered (UE5) is out of scope
 |---|---|
 | `oblivion_sky 0/1` | Oblivion's sky on or off (on by default in Tamriel, off on other maps) |
 | `oblivion_sky_hour <0-24>` | Time of day (starts at 12) |
-| `oblivion_sky_cycle 0/1` | Day-night cycle at the game's speed |
 | `oblivion_pos` | Logs the camera position in Oblivion's terms, with the matching Oblivion console commands |
 | `oblivion_mark [name]` | Marks the current view for a comparison screenshot and writes Oblivion batch files (`sandcmpN`, `sandcmpNb`) |
 | `oblivion_compare` | Visits each marked view and takes a screenshot at Oblivion's field of view |
